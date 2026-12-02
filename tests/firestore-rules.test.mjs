@@ -272,11 +272,8 @@ async function seed(path, values) {
     method: 'PATCH',
     body: fields(values),
   });
-  if (response.status !== 200) {
-    const text = await response.text();
-    console.error(`Seed failed for ${path} (${response.status}):`, text);
-  }
-  assert.equal(response.status, 200, `Seed failed for ${path}: ${response.status}`);
+  const detail = response.status !== 200 ? await response.text() : '';
+  assert.equal(response.status, 200, `Seed failed for ${path}: ${response.status} ${detail}`);
 }
 
 before(async () => {
@@ -1286,10 +1283,10 @@ describe('Firestore Security Rules', () => {
   test('P0-SEC-01: blocks ALL client admins/{uid} creation (even by existing admin), non-admin role, and non-password admin auth', async () => {
     const bootstrapDocName = `projects/${projectId}/databases/(default)/documents/system/admin_bootstrap`;
 
-    // 1. Anonymous, participant, and password users are all blocked from creating system/admin_bootstrap
+    // 1. Anonymous, participant, and standard email/password users are all blocked from creating system/admin_bootstrap
     const anonUser = await auth('signUp', {});
-    const passwordUser = await signUpPasswordUser('bootstrapAttempt');
-    for (const candidate of [anonUser, passwordUser]) {
+    const standardAccount = await signUpPasswordUser('bootstrapAttempt');
+    for (const candidate of [anonUser, standardAccount]) {
       const writes = [
         {
           update: {
@@ -1311,10 +1308,10 @@ describe('Firestore Security Rules', () => {
 
     // 2. Non-admin cannot create admins/{uid} directly
     assert.equal((await writeWithServerTimestamps(
-      `admins/${passwordUser.localId}`,
+      `admins/${standardAccount.localId}`,
       { role: 'admin' },
       ['createdAt'],
-      passwordUser.idToken,
+      standardAccount.idToken,
     )).status, 403);
 
     // 3. Even an existing admin CANNOT create another admins/{uid} from the client (Admin SDK / Console only) -> 403
@@ -1327,8 +1324,8 @@ describe('Firestore Security Rules', () => {
     )).status, 403);
 
     // 4. An admins/{uid} doc without role: 'admin' or backed by anonymous auth has NO admin privileges
-    await seed(`admins/${passwordUser.localId}`, { role: 'moderator', createdAt: new Date() });
-    assert.equal((await firestore('admin_config/invite', { token: passwordUser.idToken })).status, 403);
+    await seed(`admins/${standardAccount.localId}`, { role: 'moderator', createdAt: new Date() });
+    assert.equal((await firestore('admin_config/invite', { token: standardAccount.idToken })).status, 403);
 
     await seed(`admins/${anonUser.localId}`, { role: 'admin', createdAt: new Date() });
     assert.equal((await firestore('admin_config/invite', { token: anonUser.idToken })).status, 403);
