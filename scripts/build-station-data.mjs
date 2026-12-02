@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { encodeCompactStationsV2 } from '../src/lib/stationsLoader.ts';
 
 const PINNED_COMMIT_SHA = '3eec2ed2f83275350e9e41045015b6e95dda3a4b';
 const TARBALL_URL = `https://api.github.com/repos/Seo-4d696b75/station_database/tarball/${PINNED_COMMIT_SHA}`;
@@ -142,7 +143,7 @@ async function main() {
   console.log(`Generated ${stations.length} stations with verified lines & connections (pruned ${prunedConnections} dangling links).`);
 
     fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
-    fs.writeFileSync(OUTPUT_FILE, JSON.stringify(stations));
+    fs.writeFileSync(OUTPUT_FILE, JSON.stringify(encodeCompactStationsV2(stations)));
     const stats = fs.statSync(OUTPUT_FILE);
     console.log(`Output written to ${OUTPUT_FILE} (${(stats.size / 1024).toFixed(1)} KB)`);
   } finally {

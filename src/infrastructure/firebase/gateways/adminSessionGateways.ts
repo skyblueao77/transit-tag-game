@@ -41,7 +41,7 @@ import {
   resolvePlayerPauseResumeExtensions,
 } from '../../../game/adminPhaseTransition.ts';
 import { FINAL_MISSIONS } from '../../../game/finalMissions.ts';
-import { resolveAdminRoleSwap, type AdminRoleSwapPlayer } from '../../../game/adminGameState.ts';
+import { resolveAdminPlayerResume, resolveAdminRoleSwap, type AdminRoleSwapPlayer } from '../../../game/adminGameState.ts';
 import {
   buildResetReceiptContract,
   isResetConfirmationExpired,
@@ -579,6 +579,15 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        const resumeDecision = resolveAdminPlayerResume({ status: userData.status });
+        if (resumeDecision.allowed === false) {
+          return { ok: false, reason: 'INVALID_STATUS' };
+        }
+        const shouldClearCaptureTarget = configData.lastCaptureTargetId === input.targetId;
+        if (!resumeDecision.changed && !shouldClearCaptureTarget) {
+          return { ok: true, resumed: false, status: 'ACTIVE' };
+        }
+
         const teamStateRef = (userData.team === 'A' || userData.team === 'B')
           ? doc(db, 'teamStates', userData.team, 'players', input.targetId)
           : null;
@@ -596,18 +605,18 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
         );
 
         transaction.update(userRef, {
-          status: 'ACTIVE',
-          waitingUntil: 0,
-          invincibleUntil: 0,
+          status: resumeDecision.status,
+          waitingUntil: resumeDecision.waitingUntil,
+          invincibleUntil: resumeDecision.invincibleUntil ?? 0,
         });
         if (teamStateRef && teamStateSnap?.exists()) {
           transaction.update(teamStateRef, {
-            shinkansenStartTime: null,
+            shinkansenStartTime: resumeDecision.shinkansenStartTime,
           });
         }
         transaction.update(configRef, {
           lastLogId: logId,
-          ...(configData.lastCaptureTargetId === input.targetId ? { lastCaptureTargetId: null } : {}),
+          ...(shouldClearCaptureTarget ? { lastCaptureTargetId: null } : {}),
         });
 
         // 緊急位置プロジェクションのクリーンアップ

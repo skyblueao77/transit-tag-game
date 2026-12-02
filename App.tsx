@@ -53,11 +53,13 @@ import {
 } from './src/infrastructure/firebase/playerStore';
 import { mergeUsersWithTeamStates } from './src/infrastructure/firebase/snapshotMappers';
 
-import { firebaseCaptureGateway } from './src/infrastructure/firebase/captureActions';
-import { firebaseMissionCompletionGateway } from './src/infrastructure/firebase/missionActions';
-import { firebaseInvincibilityGateway } from './src/infrastructure/firebase/powerupActions';
-import { firebaseWaitingGateway } from './src/infrastructure/firebase/waitingActions';
-import { firebaseSafetyActionGateway } from './src/infrastructure/firebase/safetyActions';
+import {
+  clientCaptureGateway as firebaseCaptureGateway,
+  clientInvincibilityGateway as firebaseInvincibilityGateway,
+  clientMissionCompletionGateway as firebaseMissionCompletionGateway,
+  clientSafetyActionGateway as firebaseSafetyActionGateway,
+  clientWaitingGateway as firebaseWaitingGateway,
+} from './src/infrastructure/firebase/gateways/gameplayGateways';
 import {
   createEmergencyLocationHeartbeatController,
   updateEmergencyLocationOnce,
@@ -413,13 +415,17 @@ const AppContent: React.FC = () => {
       toast.error('ゲームセッション初期化待ちです。管理者の操作後に再度お試しください。');
       return;
     }
-    const result = await capturePlayer({ targetId, expectedSessionId: gameConfig.gameSessionId }, firebaseCaptureGateway);
+    const result = await capturePlayer({
+      targetId,
+      expectedSessionId: gameConfig.gameSessionId,
+      ...(gameConfig.victoryMode ? { victoryMode: gameConfig.victoryMode } : {}),
+    }, firebaseCaptureGateway);
     if (result.ok === false) {
       toast.error(getCaptureFailureMessage(result));
     } else {
       toast.success(`${target.name} を捕獲しました！`);
     }
-  }, [confirm, currentUser, allUsers, gameConfig.gameSessionId]);
+  }, [confirm, currentUser, allUsers, gameConfig.gameSessionId, gameConfig.victoryMode]);
 
   // 無敵カード使用
   const handleActivateInvincibility = useCallback(async (): Promise<void> => {
@@ -601,7 +607,7 @@ const AppContent: React.FC = () => {
               <Routes>
                 <Route
                   path="/admin"
-                  element={<AdminView config={gameConfig} users={allUsers} missions={missions} />}
+                  element={<AdminView config={gameConfig} users={allUsers} missions={missions} isAuthAdmin={isAdmin} />}
                 />
                 <Route path="*" element={<Navigate to="/admin" replace />} />
               </Routes>
@@ -828,6 +834,7 @@ const AppContent: React.FC = () => {
                         config={gameConfig}
                         users={allUsers}
                         missions={missions}
+                        isAuthAdmin={isAdmin}
                       />
                     }
                   />

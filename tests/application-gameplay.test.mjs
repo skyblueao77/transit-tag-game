@@ -110,6 +110,9 @@ describe('capturePlayer application use case', () => {
     assert.deepEqual(await capturePlayer(input, gateway), { ok: true, capture });
     assert.deepEqual(calls, [{ targetId: 'runner-1', expectedSessionId: SESSION_ID }]);
     assert.deepEqual(input, before);
+
+    await capturePlayer({ ...input, victoryMode: 'SURVIVAL' }, gateway);
+    assert.deepEqual(calls[1], { targetId: 'runner-1', expectedSessionId: SESSION_ID, victoryMode: 'SURVIVAL' });
   });
 
   test('preserves server domain rejections', async () => {

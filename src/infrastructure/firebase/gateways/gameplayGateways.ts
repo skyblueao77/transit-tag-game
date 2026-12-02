@@ -74,7 +74,157 @@ export const clientCaptureGateway: CaptureGateway = {
         return { ok: false, reason: 'SESSION_CHANGED' };
       }
 
-      // 参加者一覧を事前に取得 (現在のセッションに限定)
+      const executeTransaction = async (
+        participantIds: string[],
+        requireSurvivalMode: boolean,
+      ): Promise<CapturePlayerResult | 'FALLBACK_FULL_ROSTER'> => {
+        if (participantIds.length > 495) {
+          return { ok: false, reason: 'INVALID_GAME_STATE' };
+        }
+        const logId = createLogId();
+        const captureEventId = generateSecureId('cap');
+
+        return runTransaction(db, async transaction => {
+          const configRef = doc(db, 'game_config', 'current');
+          const [configSnap, ...userSnaps] = await Promise.all([
+            transaction.get(configRef),
+            ...participantIds.map(id => transaction.get(doc(db, 'users', id))),
+          ]);
+          if (!configSnap.exists()) {
+            return { ok: false, reason: 'GAME_CONFIG_NOT_FOUND' };
+          }
+          const configData = configSnap.data();
+          const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
+          if (!sessionValidation.valid) {
+            return { ok: false, reason: 'SESSION_CHANGED' };
+          }
+          if (requireSurvivalMode && configData.victoryMode !== 'SURVIVAL') {
+            return 'FALLBACK_FULL_ROSTER';
+          }
+
+          const now = getServerNowMs();
+          const userSnapshotById = new Map<string, Record<string, unknown>>();
+          const roster: CapturePlayer[] = [];
+          for (const snap of userSnaps) {
+            if (!snap.exists()) continue;
+            const data = snap.data();
+            if (data.team !== 'A' && data.team !== 'B') continue;
+            userSnapshotById.set(snap.id, data);
+            roster.push({
+              id: snap.id,
+              team: data.team,
+              status: (data.status ?? 'ACTIVE') as CapturePlayerStatus,
+              invincibleCards: 0,
+              ...(typeof data.invincibleUntil === 'number' ? { invincibleUntil: data.invincibleUntil } : {}),
+              ...(data.protectionZone ? { protectionZone: data.protectionZone } : {}),
+            });
+          }
+
+          const captor = roster.find(p => p.id === captorId);
+          const target = roster.find(p => p.id === input.targetId);
+          if (!captor) return { ok: false, reason: 'PLAYER_NOT_FOUND' };
+          if (!target) return { ok: false, reason: 'TARGET_NOT_FOUND' };
+          if (captor.team !== 'A' && captor.team !== 'B') return { ok: false, reason: 'INVALID_CAPTOR_TEAM' };
+          if (target.team !== 'A' && target.team !== 'B') return { ok: false, reason: 'INVALID_TARGET_TEAM' };
+
+          const captureWaitMinutes =
+            typeof configData.captureWaitMinutes === 'number'
+            && Number.isInteger(configData.captureWaitMinutes)
+            && configData.captureWaitMinutes >= 1
+            && configData.captureWaitMinutes <= 120
+              ? configData.captureWaitMinutes
+              : undefined;
+
+          const capture = resolveCapture({
+            captorId,
+            targetId: input.targetId,
+            players: roster,
+            teamRoles: {
+              teamARole: configData.teamARole,
+              teamBRole: configData.teamBRole,
+            },
+            phase: configData.gameStatus,
+            now,
+            startTime: configData.startTime,
+            victoryMode: configData.victoryMode,
+            captureWaitDurationMs: captureWaitMinutes !== undefined
+              ? captureWaitMinutes * 60 * 1000
+              : undefined,
+          });
+
+          if (capture.allowed === false) {
+            return { ok: false, reason: 'CAPTURE_REJECTED', domainReason: capture.reason };
+          }
+
+          const isSurvival = configData.victoryMode === 'SURVIVAL';
+          const logMessage = isSurvival
+            ? `Team ${capture.reward.team} の鬼が逃走者を確保！(+${capture.reward.scoreDelta}pt)`
+            : `Team ${capture.reward.team} が捕獲成功！攻守交代 (+${capture.reward.scoreDelta}pt)`;
+
+          const teamScoreField = capture.reward.team === 'A' ? 'teamAScore' : 'teamBScore';
+
+          const configUpdates: UpdateData<DocumentData> = {
+            teamARole: capture.teamRoles.teamARole,
+            teamBRole: capture.teamRoles.teamBRole,
+            lastCaptureTargetId: input.targetId,
+            lastCaptureEventId: captureEventId,
+            lastLogId: logId,
+            [teamScoreField]: increment(capture.reward.scoreDelta),
+          };
+          if (capture.nextRevealTime !== undefined) {
+            configUpdates.nextRevealTime = capture.nextRevealTime;
+          }
+          transaction.set(
+            doc(db, 'gameLogs', logId),
+            buildGameLogDocument({
+              id: logId,
+              gameSessionId: sessionValidation.gameSessionId,
+              message: logMessage,
+              type: 'CAPTURE',
+              actorUid: captorId,
+            }),
+          );
+          transaction.update(configRef, configUpdates);
+
+          for (const change of capture.playerChanges) {
+            const existing = userSnapshotById.get(change.playerId);
+            const existingStatus = existing?.status;
+            const existingWaitingUntil = typeof existing?.waitingUntil === 'number' ? existing.waitingUntil : 0;
+            if (
+              existingStatus !== change.status
+              || existingWaitingUntil !== change.waitingUntil
+              || change.invincibleUntil !== undefined
+            ) {
+              const userRef = doc(db, 'users', change.playerId);
+              const updates: UpdateData<DocumentData> = {
+                status: change.status,
+                waitingUntil: change.waitingUntil,
+              };
+              if (change.invincibleUntil !== undefined) {
+                updates.invincibleUntil = change.invincibleUntil;
+              }
+              transaction.update(userRef, updates);
+            }
+            if (change.invincibleCardsDelta !== 0) {
+              transaction.update(doc(db, 'teamStates', captor.team, 'players', change.playerId), {
+                invincibleCards: increment(change.invincibleCardsDelta),
+              });
+            }
+          }
+
+          return { ok: true, capture };
+        });
+      };
+
+      if (input.victoryMode === 'SURVIVAL') {
+        const survivalPair = captorId === input.targetId ? [captorId] : [captorId, input.targetId];
+        const fastResult = await executeTransaction(survivalPair, true);
+        if (fastResult !== 'FALLBACK_FULL_ROSTER') {
+          return fastResult;
+        }
+      }
+
+      // SCORE_SWAP モードまたは SURVIVAL ヒント不整合時は現在のセッション全参加者を取得
       const participantQuery = query(
         collection(db, 'users'),
         where('gameSessionId', '==', input.expectedSessionId),
@@ -90,141 +240,10 @@ export const clientCaptureGateway: CaptureGateway = {
         return { ok: false, reason: 'TARGET_NOT_FOUND' };
       }
 
-      if (participantIds.length > 495) {
-        return { ok: false, reason: 'INVALID_GAME_STATE' };
-      }
-
-      const logId = createLogId();
-      const captureEventId = generateSecureId('cap');
-
-      return await runTransaction(db, async transaction => {
-        const configRef = doc(db, 'game_config', 'current');
-        const configSnap = await transaction.get(configRef);
-        if (!configSnap.exists()) {
-          return { ok: false, reason: 'GAME_CONFIG_NOT_FOUND' };
-        }
-        const configData = configSnap.data();
-        const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
-        if (!sessionValidation.valid) {
-          return { ok: false, reason: 'SESSION_CHANGED' };
-        }
-
-        const userSnaps = await Promise.all(
-          participantIds.map(id => transaction.get(doc(db, 'users', id))),
-        );
-        const now = getServerNowMs();
-
-        const userSnapshotById = new Map<string, Record<string, unknown>>();
-        const roster: CapturePlayer[] = [];
-        for (const snap of userSnaps) {
-          if (!snap.exists()) continue;
-          const data = snap.data();
-          if (data.team !== 'A' && data.team !== 'B') continue;
-          userSnapshotById.set(snap.id, data);
-          roster.push({
-            id: snap.id,
-            team: data.team,
-            status: (data.status ?? 'ACTIVE') as CapturePlayerStatus,
-            invincibleCards: 0,
-            ...(typeof data.invincibleUntil === 'number' ? { invincibleUntil: data.invincibleUntil } : {}),
-            ...(data.protectionZone ? { protectionZone: data.protectionZone } : {}),
-          });
-        }
-
-        const captor = roster.find(p => p.id === captorId);
-        const target = roster.find(p => p.id === input.targetId);
-        if (!captor) return { ok: false, reason: 'PLAYER_NOT_FOUND' };
-        if (!target) return { ok: false, reason: 'TARGET_NOT_FOUND' };
-        if (captor.team !== 'A' && captor.team !== 'B') return { ok: false, reason: 'INVALID_CAPTOR_TEAM' };
-        if (target.team !== 'A' && target.team !== 'B') return { ok: false, reason: 'INVALID_TARGET_TEAM' };
-
-        const captureWaitMinutes =
-          typeof configData.captureWaitMinutes === 'number'
-          && Number.isInteger(configData.captureWaitMinutes)
-          && configData.captureWaitMinutes >= 1
-          && configData.captureWaitMinutes <= 120
-            ? configData.captureWaitMinutes
-            : undefined;
-
-        const capture = resolveCapture({
-          captorId,
-          targetId: input.targetId,
-          players: roster,
-          teamRoles: {
-            teamARole: configData.teamARole,
-            teamBRole: configData.teamBRole,
-          },
-          phase: configData.gameStatus,
-          now,
-          startTime: configData.startTime,
-          victoryMode: configData.victoryMode,
-          captureWaitDurationMs: captureWaitMinutes !== undefined
-            ? captureWaitMinutes * 60 * 1000
-            : undefined,
-        });
-
-        if (capture.allowed === false) {
-          return { ok: false, reason: 'CAPTURE_REJECTED', domainReason: capture.reason };
-        }
-
-        const isSurvival = configData.victoryMode === 'SURVIVAL';
-        const logMessage = isSurvival
-          ? `Team ${capture.reward.team} の鬼が逃走者を確保！(+${capture.reward.scoreDelta}pt)`
-          : `Team ${capture.reward.team} が捕獲成功！攻守交代 (+${capture.reward.scoreDelta}pt)`;
-
-        const teamScoreField = capture.reward.team === 'A' ? 'teamAScore' : 'teamBScore';
-
-        const configUpdates: UpdateData<DocumentData> = {
-          teamARole: capture.teamRoles.teamARole,
-          teamBRole: capture.teamRoles.teamBRole,
-          lastCaptureTargetId: input.targetId,
-          lastCaptureEventId: captureEventId,
-          lastLogId: logId,
-          [teamScoreField]: increment(capture.reward.scoreDelta),
-        };
-        if (capture.nextRevealTime !== undefined) {
-          configUpdates.nextRevealTime = capture.nextRevealTime;
-        }
-        transaction.set(
-          doc(db, 'gameLogs', logId),
-          buildGameLogDocument({
-            id: logId,
-            gameSessionId: sessionValidation.gameSessionId,
-            message: logMessage,
-            type: 'CAPTURE',
-            actorUid: captorId,
-          }),
-        );
-        transaction.update(configRef, configUpdates);
-
-        for (const change of capture.playerChanges) {
-          const existing = userSnapshotById.get(change.playerId);
-          const existingStatus = existing?.status;
-          const existingWaitingUntil = typeof existing?.waitingUntil === 'number' ? existing.waitingUntil : 0;
-          if (
-            existingStatus !== change.status
-            || existingWaitingUntil !== change.waitingUntil
-            || change.invincibleUntil !== undefined
-          ) {
-            const userRef = doc(db, 'users', change.playerId);
-            const updates: UpdateData<DocumentData> = {
-              status: change.status,
-              waitingUntil: change.waitingUntil,
-            };
-            if (change.invincibleUntil !== undefined) {
-              updates.invincibleUntil = change.invincibleUntil;
-            }
-            transaction.update(userRef, updates);
-          }
-          if (change.invincibleCardsDelta !== 0) {
-            transaction.update(doc(db, 'teamStates', captor.team, 'players', change.playerId), {
-              invincibleCards: increment(change.invincibleCardsDelta),
-            });
-          }
-        }
-
-        return { ok: true, capture };
-      });
+      const fullResult = await executeTransaction(participantIds, false);
+      return fullResult === 'FALLBACK_FULL_ROSTER'
+        ? { ok: false, reason: 'INVALID_GAME_STATE' }
+        : fullResult;
     } catch (error) {
       console.error('clientCaptureGateway error:', error);
       return { ok: false, reason: 'PERSISTENCE_ERROR' };

@@ -15,10 +15,12 @@ export interface CreateDifferentialPlayerSubscriberOptions<TValue> {
   onError: (error: Error) => void;
   retryBaseDelayMs?: number;
   maxRetryDelayMs?: number;
+  maxRetries?: number;
 }
 
 const DEFAULT_RETRY_BASE_DELAY_MS = 1000;
 const DEFAULT_MAX_RETRY_DELAY_MS = 15000;
+const DEFAULT_MAX_RETRY_ATTEMPTS = 5;
 
 /**
  * プレイヤーID集合の差分に応じて個別購読を追加・維持・解除する汎用サブスクライバー。
@@ -29,6 +31,7 @@ export function createDifferentialPlayerSubscriber<TValue>({
   onError,
   retryBaseDelayMs = DEFAULT_RETRY_BASE_DELAY_MS,
   maxRetryDelayMs = DEFAULT_MAX_RETRY_DELAY_MS,
+  maxRetries = DEFAULT_MAX_RETRY_ATTEMPTS,
 }: CreateDifferentialPlayerSubscriberOptions<TValue>): DifferentialPlayerSubscriber {
   let active = true;
   let desiredIds = new Set<string>();
@@ -53,6 +56,9 @@ export function createDifferentialPlayerSubscriber<TValue>({
   const scheduleRetry = (playerId: string) => {
     if (!active || !desiredIds.has(playerId) || retryTimers.has(playerId)) return;
     const attempt = retryAttempts.get(playerId) ?? 0;
+    if (attempt >= maxRetries) {
+      return;
+    }
     retryAttempts.set(playerId, attempt + 1);
     const delayMs = Math.min(maxRetryDelayMs, retryBaseDelayMs * 2 ** attempt);
     const timer = setTimeout(() => {

@@ -34,7 +34,7 @@ import { isValidGameSessionId, validateExpectedSession } from '../../../game/gam
 import { FINAL_MISSIONS } from '../../../game/finalMissions.ts';
 import { resolveAdminRevealSchedule, type AdminRevealPlayer } from '../../../game/adminReveal.ts';
 import { resolveTeamScoreAdjustment } from '../../../game/adminScoreAdjustment.ts';
-import { resolveMissionModeChange, resolveMissionAssignment } from '../../../game/adminMission.ts';
+import { planMissionCatalogSync, resolveMissionModeChange, resolveMissionAssignment } from '../../../game/adminMission.ts';
 import { MISSIONS } from '../../../../constants.ts';
 import type { Mission } from '../../../../types.ts';
 import type { DynamicRuleSettings } from '../../../game/types.ts';
@@ -68,10 +68,17 @@ export const clientAdminRevealGateway: AdminRevealGateway = {
         where('gameSessionId', '==', input.expectedSessionId),
       );
       const participantsSnap = await getDocs(participantQuery);
-      const participantIds = participantsSnap.docs
-        .filter(d => d.data().team === 'A' || d.data().team === 'B')
-        .map(d => d.id);
-      if (participantIds.length > 495) {
+      const roster: AdminRevealPlayer[] = [];
+      for (const snap of participantsSnap.docs) {
+        const data = snap.data();
+        if (data.team !== 'A' && data.team !== 'B') continue;
+        roster.push({
+          id: snap.id,
+          team: data.team,
+          status: data.status ?? 'ACTIVE',
+        });
+      }
+      if (roster.length > 495) {
         return { ok: false, reason: 'WRITE_LIMIT_EXCEEDED' };
       }
 
@@ -79,10 +86,9 @@ export const clientAdminRevealGateway: AdminRevealGateway = {
 
       return await runTransaction(db, async transaction => {
         const configRef = doc(db, 'game_config', 'current');
-        const [receiptSnap, configSnap, ...userSnaps] = await Promise.all([
+        const [receiptSnap, configSnap] = await Promise.all([
           transaction.get(receiptRef),
           transaction.get(configRef),
-          ...participantIds.map(id => transaction.get(doc(db, 'users', id))),
         ]);
 
         if (receiptSnap.exists()) {
@@ -107,16 +113,6 @@ export const clientAdminRevealGateway: AdminRevealGateway = {
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
         const now = getServerNowMs();
-        const roster: AdminRevealPlayer[] = [];
-        for (const snap of userSnaps) {
-          if (!snap.exists()) continue;
-          const data = snap.data();
-          roster.push({
-            id: snap.id,
-            team: data.team,
-            status: data.status ?? 'ACTIVE',
-          });
-        }
 
         const revealSchedule = resolveAdminRevealSchedule({
           scope: input.scope,
@@ -376,14 +372,19 @@ export const clientAdminMissionGateway: AdminMissionGateway = {
       }
 
       const receiptRef = doc(db, 'admins', uid, 'missionRequests', `assign_${input.requestId}`);
-      const missionsSnap = await getDocs(collection(db, 'missions'));
-      const catalog = missionsSnap.docs.map(d => ({ id: d.id, ...d.data() }));
+      const manualMissionId = input.strategy === 'MANUAL' && typeof input.missionId === 'string' && input.missionId.trim().length > 0
+        ? input.missionId.trim()
+        : null;
+      const randomCatalog = manualMissionId
+        ? null
+        : (await getDocs(collection(db, 'missions'))).docs.map(d => ({ id: d.id, ...d.data() }));
 
       return await runTransaction(db, async transaction => {
         const configRef = doc(db, 'game_config', 'current');
-        const [receiptSnap, configSnap] = await Promise.all([
+        const [receiptSnap, configSnap, manualMissionSnap] = await Promise.all([
           transaction.get(receiptRef),
           transaction.get(configRef),
+          manualMissionId ? transaction.get(doc(db, 'missions', manualMissionId)) : Promise.resolve(null),
         ]);
 
         if (receiptSnap.exists()) {
@@ -413,10 +414,18 @@ export const clientAdminMissionGateway: AdminMissionGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        let catalogForAssignment = randomCatalog;
+        if (manualMissionId) {
+          if (!manualMissionSnap?.exists()) {
+            return { ok: false, reason: 'INVALID_MISSION' };
+          }
+          catalogForAssignment = [{ id: manualMissionSnap.id, ...manualMissionSnap.data() }];
+        }
+
         const decision = resolveMissionAssignment({
           phase: configData.gameStatus,
           currentMode: configData.missionMode,
-          catalog: catalog as Mission[],
+          catalog: (catalogForAssignment ?? []) as Mission[],
           strategy: input.strategy,
           target: input.target,
           missionId: input.strategy === 'MANUAL' ? input.missionId : undefined,
@@ -478,44 +487,19 @@ export const clientAdminMissionGateway: AdminMissionGateway = {
       }
 
       const existingSnap = await getDocs(collection(db, 'missions'));
-      const existingById = new Map<string, Record<string, unknown>>();
-      for (const d of existingSnap.docs) {
-        existingById.set(d.id, d.data());
-      }
+      const persistedById = Object.fromEntries(existingSnap.docs.map(d => [d.id, d.data()]));
 
       const managedCatalog: Array<Mission & { isFinalMission?: boolean }> = [
         ...MISSIONS,
         ...FINAL_MISSIONS.map(fm => ({ ...fm, isFinalMission: true })),
       ];
 
-      let createdCount = 0;
-      let updatedCount = 0;
-      let unchangedCount = 0;
-      const pendingUpserts: Array<Mission & { isFinalMission?: boolean }> = [];
-
-      for (const item of managedCatalog) {
-        const current = existingById.get(item.id);
-        if (!current) {
-          createdCount += 1;
-          pendingUpserts.push(item);
-          continue;
-        }
-        const isSame =
-          current.id === item.id
-          && current.title === item.title
-          && current.description === item.description
-          && current.points === item.points
-          && current.type === item.type
-          && (current.area ?? 'ALL') === (item.area ?? 'ALL')
-          && (current.region ?? 'ALL') === (item.region ?? 'ALL')
-          && Boolean(current.isFinalMission) === Boolean(item.isFinalMission);
-        if (isSame) {
-          unchangedCount += 1;
-        } else {
-          updatedCount += 1;
-          pendingUpserts.push(item);
-        }
+      const syncPlan = planMissionCatalogSync(managedCatalog, persistedById);
+      if (!syncPlan.allowed) {
+        return { ok: false, reason: 'INVALID_ARGUMENT' };
       }
+
+      const { createdCount, updatedCount, unchangedCount, upserts: pendingUpserts } = syncPlan;
 
       if (pendingUpserts.length > 495) {
         return { ok: false, reason: 'PERSISTENCE_ERROR' };

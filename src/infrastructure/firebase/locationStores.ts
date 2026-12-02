@@ -1,4 +1,4 @@
-import { doc, getDocFromServer, serverTimestamp, setDoc, Timestamp, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, getDocFromServer, serverTimestamp, setDoc, Timestamp, writeBatch } from 'firebase/firestore';
 import { db } from './firebaseClient';
 import type { ExposedLocationStore, PrivateLocationStore } from '../../application';
 import { EMERGENCY_LOCATION_PROJECTION_TTL_MS } from '../../game/emergencyLocationProjection';
@@ -80,5 +80,8 @@ export const firebaseExposedLocationStore: ExposedLocationStore = {
       expiresAt: Timestamp.fromMillis(snapshot.expiresAt),
       ...(snapshot.revealScope ? { revealScope: snapshot.revealScope, playerId } : {}),
     });
+  },
+  deleteSnapshot: async playerId => {
+    await deleteDoc(doc(db, 'exposedLocations', playerId));
   },
 };
