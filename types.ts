@@ -7,9 +7,27 @@ export type { DynamicRuleSettings, GameStatus, ProtectionZoneType, Role, Victory
 
 export interface GameLog {
   id: string;
+  gameSessionId?: string;
   timestamp: number;
   message: string;
   type: 'CAPTURE' | 'MISSION' | 'SYSTEM' | 'EMERGENCY';
+  actorUid?: string;
+}
+
+export interface TeamPlayerState {
+  id: string;
+  team: 'A' | 'B';
+  gameSessionId: string;
+  lastStation?: string;
+  shinkansenStartTime?: number | null;
+  shinkansenSegmentCount: number;
+  invincibleCards: number;
+}
+
+export interface AdminInviteConfig {
+  currentJoinCode: string;
+  gameSessionId: string;
+  updatedAt: number;
 }
 
 export interface User {
@@ -28,10 +46,10 @@ export interface User {
   lastStation?: string;
   shinkansenStartTime?: number;
   lastCompletionId?: string;
+  lastLogId?: string;
   protectionZone?: ProtectionZoneType;
   shinkansenSegmentCount?: number;
   penaltyRevealUntil?: number;
-  joinCode?: string;
 }
 
 export interface PrivateLocation {
@@ -42,7 +60,7 @@ export interface PrivateLocation {
   expiresAt?: unknown;
 }
 
-export type ExposedLocationScope = 'GLOBAL' | 'TEAM_A' | 'TEAM_B' | 'INDIVIDUAL' | 'PENALTY';
+export type ExposedLocationScope = 'GLOBAL' | 'TEAM_A' | 'TEAM_B' | 'PENALTY';
 export type AdminRevealScope = 'GLOBAL' | 'TEAM_A' | 'TEAM_B';
 
 export interface ExposedLocation {
@@ -126,6 +144,8 @@ export interface GameConfig {
   missionPenaltyRevealMinutes?: number;
 
   lastCaptureTargetId?: string;
+  lastCaptureEventId?: string;
+  lastLogId?: string;
   locationRevealUntil?: number;
   teamARevealUntil?: number;
   teamBRevealUntil?: number;
@@ -133,7 +153,6 @@ export interface GameConfig {
   gameSessionId?: string;
   sessionStartedAt?: number;
   sessionSchemaVersion?: number;
-  currentJoinCode?: string;
   registrationOpen?: boolean;
 }
 

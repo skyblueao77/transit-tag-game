@@ -2,20 +2,35 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from './firebaseClient';
-import type { EmergencyLocationProjection, ExposedLocation, GameConfig, Mission, MissionCompletion, PrivateLocation, User } from '../../../types';
+import type {
+  AdminInviteConfig,
+  EmergencyLocationProjection,
+  ExposedLocation,
+  GameConfig,
+  GameLog,
+  Mission,
+  MissionCompletion,
+  PrivateLocation,
+  TeamPlayerState,
+  User,
+} from '../../../types';
 import {
+  mapAdminInviteDocument,
   mapEmergencyLocationProjection,
   mapExposedLocationDocuments,
   mapGameConfigDocument,
+  mapGameLogDocuments,
   mapMissionDocuments,
   mapPlayerDocuments,
   mapPrivateLocation,
+  mapTeamPlayerStateDocuments,
   mapUserDocument,
 } from './snapshotMappers';
 import {
@@ -45,16 +60,74 @@ export function subscribeCurrentPlayer(
   }, onError);
 }
 
+export interface ParticipantSubscriptionOptions {
+  isAdmin?: boolean;
+  gameSessionId?: string;
+}
+
 export function subscribePlayers(
   onValue: (players: User[]) => void,
   onError: (error: Error) => void,
+  options?: ParticipantSubscriptionOptions,
 ): Unsubscribe {
-  return onSnapshot(collection(db, 'users'), snapshot => {
+  if (!options?.isAdmin && !options?.gameSessionId) {
+    onValue([]);
+    return () => {};
+  }
+  const source = options.isAdmin
+    ? collection(db, 'users')
+    : query(collection(db, 'users'), where('gameSessionId', '==', options.gameSessionId));
+  return onSnapshot(source, snapshot => {
     onValue(mapPlayerDocuments(snapshot.docs.map(document => ({
       id: document.id,
       data: document.data(),
     }))));
   }, onError);
+}
+
+export function subscribeTeamStates(
+  team: 'A' | 'B',
+  onValue: (states: Record<string, TeamPlayerState>) => void,
+  onError: (error: Error) => void,
+  options?: ParticipantSubscriptionOptions,
+): Unsubscribe {
+  if (!options?.isAdmin && !options?.gameSessionId) {
+    onValue({});
+    return () => {};
+  }
+  const colRef = collection(db, 'teamStates', team, 'players');
+  const source = options.isAdmin
+    ? colRef
+    : query(colRef, where('gameSessionId', '==', options.gameSessionId));
+  return onSnapshot(source, snapshot => {
+    onValue(mapTeamPlayerStateDocuments(snapshot.docs.map(document => ({
+      id: document.id,
+      data: document.data(),
+    }))));
+  }, onError);
+}
+
+export function subscribeAdminInviteConfig(
+  onValue: (invite: AdminInviteConfig | null) => void,
+  onError: (error: Error) => void,
+): Unsubscribe {
+  return onSnapshot(doc(db, 'admin_config', 'invite'), snapshot => {
+    onValue(snapshot.exists() ? mapAdminInviteDocument(snapshot.data()) : null);
+  }, onError);
+}
+
+export async function fetchSessionGameLogs(
+  expectedSessionId: string,
+  limitCount = 200,
+): Promise<GameLog[]> {
+  if (!expectedSessionId) return [];
+  const snapshot = await getDocs(
+    query(collection(db, 'gameLogs'), where('gameSessionId', '==', expectedSessionId)),
+  );
+  return mapGameLogDocuments(snapshot.docs.map(document => ({
+    id: document.id,
+    data: document.data(),
+  }))).slice(0, limitCount);
 }
 
 export function subscribeMissions(

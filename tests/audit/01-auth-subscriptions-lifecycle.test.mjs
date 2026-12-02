@@ -48,7 +48,7 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
     assert.notEqual(toSyntheticEmail('   '), toSyntheticEmail('a'));
   });
 
-  test('blocks client admin bootstrap and non-admin admins/{uid} creation while allowing existing admin to add admin', () => {
+  test('blocks client admin bootstrap and client admins/{uid} creation even by existing admins', () => {
     const db = new SimulatedFirestore();
     const userAuth = { uid: 'boot-attacker', signInProvider: 'password' };
     assert.throws(() => {
@@ -79,32 +79,39 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
       ], userAuth);
     }, RulePermissionError);
 
-    // Pre-seeded Console admin can invite another admin with server timestamp
+    // Even existing admin cannot create admins/{uid} from client SDK (out-of-band provisioning required)
     db.seed('admins/admin-console', { role: 'admin', createdAt: FsTimestamp.fromMillis(db.serverNowMs) });
-    db.commitBatch([
-      {
-        type: 'set',
-        path: 'admins/admin-2',
-        data: { role: 'admin', createdAt: SERVER_TIMESTAMP_SENTINEL },
-        merge: false,
-      },
-    ], { uid: 'admin-console', signInProvider: 'password' });
-    assert.equal(db.rawGet('admins/admin-2').role, 'admin');
+    assert.throws(() => {
+      db.commitBatch([
+        {
+          type: 'set',
+          path: 'admins/admin-2',
+          data: { role: 'admin', createdAt: SERVER_TIMESTAMP_SENTINEL },
+          merge: false,
+        },
+      ], { uid: 'admin-console', signInProvider: 'password' });
+    }, RulePermissionError);
   });
 
-  test('new player registration batch writes users/{uid} + privateLocations/{uid} validly with joinCode and blocks invalid/inactive joinCodes', () => {
+  test('new player registration batch writes playerRegistrations/users/teamStates/privateLocations validly with joinCode and blocks invalid/inactive joinCodes', () => {
     const { db, sessionId, joinCode } = createActiveParticipantDb();
     const pAuth = { uid: 'player-new', signInProvider: 'password' };
 
-    // Missing or wrong joinCode rejected
+    // Wrong joinCode rejected
     assert.throws(() => {
       db.commitBatch([
+        {
+          type: 'set',
+          path: 'playerRegistrations/player-new',
+          data: { uid: 'player-new', gameSessionId: sessionId, joinCode: 'wrong-join-code-000000', registeredAt: SERVER_TIMESTAMP_SENTINEL },
+          merge: false,
+        },
         {
           type: 'set',
           path: 'users/player-new',
           data: {
             id: 'player-new', name: '新規太郎', role: 'RUNNER', team: 'A', color: '#ef4444',
-            score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0, joinCode: 'wrong-join-code-000000',
+            score: 0, status: 'ACTIVE', gameSessionId: sessionId,
           },
           merge: false,
         },
@@ -116,10 +123,16 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
       db.commitBatch([
         {
           type: 'set',
+          path: 'playerRegistrations/anon-new',
+          data: { uid: 'anon-new', gameSessionId: sessionId, joinCode, registeredAt: SERVER_TIMESTAMP_SENTINEL },
+          merge: false,
+        },
+        {
+          type: 'set',
           path: 'users/anon-new',
           data: {
             id: 'anon-new', name: '匿名', role: 'RUNNER', team: 'A', color: '#ef4444',
-            score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0, joinCode,
+            score: 0, status: 'ACTIVE', gameSessionId: sessionId,
           },
           merge: false,
         },
@@ -127,6 +140,12 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
     }, RulePermissionError);
 
     db.commitBatch([
+      {
+        type: 'set',
+        path: 'playerRegistrations/player-new',
+        data: { uid: 'player-new', gameSessionId: sessionId, joinCode, registeredAt: SERVER_TIMESTAMP_SENTINEL },
+        merge: false,
+      },
       {
         type: 'set',
         path: 'users/player-new',
@@ -139,8 +158,20 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
           score: 0,
           status: 'ACTIVE',
           gameSessionId: sessionId,
+        },
+        merge: false,
+      },
+      {
+        type: 'set',
+        path: 'teamStates/A/players/player-new',
+        data: {
+          id: 'player-new',
+          team: 'A',
+          gameSessionId: sessionId,
+          lastStation: '',
+          shinkansenStartTime: null,
+          shinkansenSegmentCount: 0,
           invincibleCards: 0,
-          joinCode,
         },
         merge: false,
       },
@@ -152,6 +183,7 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
           latitude: 35.6812,
           longitude: 139.7671,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 48 * 3600_000),
         },
         merge: false,
       },
@@ -195,6 +227,12 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
     db.commitBatch([
       {
         type: 'set',
+        path: 'playerRegistrations/p-max',
+        data: { uid: 'p-max', gameSessionId: sessionId, joinCode, registeredAt: SERVER_TIMESTAMP_SENTINEL },
+        merge: false,
+      },
+      {
+        type: 'set',
         path: 'users/p-max',
         data: {
           id: 'p-max',
@@ -205,8 +243,15 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
           score: 0,
           status: 'ACTIVE',
           gameSessionId: sessionId,
-          invincibleCards: 0,
-          joinCode,
+        },
+        merge: false,
+      },
+      {
+        type: 'set',
+        path: 'teamStates/A/players/p-max',
+        data: {
+          id: 'p-max', team: 'A', gameSessionId: sessionId,
+          lastStation: '', shinkansenStartTime: null, shinkansenSegmentCount: 0, invincibleCards: 0,
         },
         merge: false,
       },
@@ -218,6 +263,7 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
           latitude: 35.6812,
           longitude: 139.7671,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 48 * 3600_000),
         },
         merge: false,
       },
@@ -407,20 +453,22 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
   });
 
   test('Phase 1: enforces server timestamps, timer bounds, log slice integrity, fail-closed activeMission, and expired snapshot privacy', () => {
-    const { db, sessionId, joinCode } = createActiveParticipantDb();
+    const { db, sessionId } = createActiveParticipantDb();
     db.seed('game_config/current', {
       ...db.rawGet('game_config/current'),
       gameStatus: 'DAY1_ACTIVE',
-      logs: [{ id: 'log-0', timestamp: db.serverNowMs - 10_000, message: 'Start', type: 'SYSTEM' }],
     });
     db.seed('missions/m01', { id: 'm01', title: 'Mission 1', points: 20 });
     db.seed('users/p1', {
       id: 'p1', name: 'P1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 1, joinCode,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/p1', {
+      id: 'p1', team: 'A', gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 1,
     });
     db.seed('users/p2', {
       id: 'p2', name: 'P2', role: 'ONI', team: 'B', color: '#3b82f6',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0, joinCode,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
     });
     const p1Auth = { uid: 'p1', signInProvider: 'password' };
     const p2Auth = { uid: 'p2', signInProvider: 'password' };
@@ -430,14 +478,22 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
       db.commitBatch([{
         type: 'set',
         path: 'privateLocations/p1',
-        data: { gameSessionId: sessionId, latitude: 35.68, longitude: 139.76, updatedAt: FsTimestamp.fromMillis(db.serverNowMs - 5000) },
+        data: {
+          gameSessionId: sessionId, latitude: 35.68, longitude: 139.76,
+          updatedAt: FsTimestamp.fromMillis(db.serverNowMs - 5000),
+          expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 48 * 3600_000),
+        },
         merge: false,
       }], p1Auth);
     }, RulePermissionError);
     db.commitBatch([{
       type: 'set',
       path: 'privateLocations/p1',
-      data: { gameSessionId: sessionId, latitude: 35.68, longitude: 139.76, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+      data: {
+        gameSessionId: sessionId, latitude: 35.68, longitude: 139.76,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 48 * 3600_000),
+      },
       merge: false,
     }], p1Auth);
 
@@ -446,7 +502,7 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
       playerId: 'p1', gameSessionId: sessionId, latitude: 35.68, longitude: 139.76,
       capturedAt: FsTimestamp.fromMillis(db.serverNowMs - 120_000),
       expiresAt: FsTimestamp.fromMillis(db.serverNowMs - 1000),
-      revealScope: 'INDIVIDUAL',
+      revealScope: 'GLOBAL',
     });
     assert.throws(() => db.getDoc('exposedLocations/p1', p2Auth), RulePermissionError);
     db.commitBatch([{ type: 'delete', path: 'exposedLocations/p1' }], p1Auth);
@@ -454,43 +510,34 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
 
     // 3. 1ms or 61min timer bypass rejected
     assert.throws(() => {
-      db.commitBatch([{
-        type: 'update',
-        path: 'users/p1',
-        data: { invincibleCards: 0, invincibleUntil: db.serverNowMs + 1 },
-      }], p1Auth);
+      db.commitBatch([
+        { type: 'update', path: 'teamStates/A/players/p1', data: { invincibleCards: 0 } },
+        { type: 'update', path: 'users/p1', data: { invincibleUntil: db.serverNowMs + 1 } },
+      ], p1Auth);
     }, RulePermissionError);
     assert.throws(() => {
       db.commitBatch([{
         type: 'update',
         path: 'users/p1',
-        data: { status: 'WAITING', waitingUntil: db.serverNowMs + 1, shinkansenStartTime: null },
+        data: { status: 'WAITING', waitingUntil: db.serverNowMs + 1 },
       }], p1Auth);
     }, RulePermissionError);
 
     // 4. Standalone SYSTEM log-only config write rejected without matching user state change
     assert.throws(() => {
-      db.commitBatch([{
-        type: 'update',
-        path: 'game_config/current',
-        data: { logs: [{ id: 'spam-1', timestamp: db.serverNowMs, message: 'Spam', type: 'SYSTEM' }, db.rawGet('game_config/current').logs[0]] },
-      }], p1Auth);
+      db.commitBatch([
+        { type: 'set', path: 'gameLogs/spam-1', data: { id: 'spam-1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Spam', type: 'SYSTEM', actorUid: 'p1' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'spam-1' } },
+      ], p1Auth);
     }, RulePermissionError);
 
-    // 5. Middle-element log tamper rejected even with state change
+    // 5. Log tamper / wrong actorUid rejected even with state change
     assert.throws(() => {
       db.commitBatch([
-        { type: 'update', path: 'users/p1', data: { invincibleCards: 0, invincibleUntil: db.serverNowMs + 1_800_000 } },
-        {
-          type: 'update',
-          path: 'game_config/current',
-          data: {
-            logs: [
-              { id: 'inv-1', timestamp: db.serverNowMs, message: 'Invincible', type: 'SYSTEM' },
-              { id: 'log-0', timestamp: db.serverNowMs - 10_000, message: 'TAMPERED', type: 'SYSTEM' },
-            ],
-          },
-        },
+        { type: 'update', path: 'teamStates/A/players/p1', data: { invincibleCards: 0 } },
+        { type: 'update', path: 'users/p1', data: { invincibleUntil: db.serverNowMs + 1_800_000 } },
+        { type: 'set', path: 'gameLogs/inv-1', data: { id: 'inv-1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Invincible', type: 'SYSTEM', actorUid: 'spoofed' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'inv-1' } },
       ], p1Auth);
     }, RulePermissionError);
 
@@ -508,7 +555,8 @@ describe('Audit 01: Auth, Bootstrap, Player Registration & Subscription Lifecycl
           merge: false,
         },
         { type: 'update', path: 'users/p1', data: { score: 20, lastCompletionId: compId } },
-        { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), logs: [{ id: 'm1', timestamp: db.serverNowMs, message: 'M1', type: 'MISSION' }, db.rawGet('game_config/current').logs[0]] } },
+        { type: 'set', path: 'gameLogs/m1', data: { id: 'm1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'M1', type: 'MISSION', actorUid: 'p1' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), lastLogId: 'm1' } },
       ], p1Auth);
     }, RulePermissionError);
   });

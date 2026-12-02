@@ -35,7 +35,8 @@ test('Domain time constants align with firestore.rules threshold limits (+60s to
     `firestore.rules must enforce waitingUntil <= nowMs + ${expectedCaptureWaitLimit}`,
   );
   assert.ok(
-    rulesContent.includes('validCaptureWaitingBound(currentData, getAfter(targetPath).data.waitingUntil, nowMs)'),
+    rulesContent.includes('validCaptureWaitingBound(currentData, targetAfter.waitingUntil, nowMs)')
+      && rulesContent.includes('getAfter(targetPath).data'),
     `firestore.rules validCaptureConfigUpdate must enforce waitingUntil <= nowMs + ${expectedCaptureWaitLimit}`,
   );
 

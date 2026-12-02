@@ -195,7 +195,9 @@ export class SimulatedFirestore {
     const get = p => ({ data: snapshotMap.get(p) });
     const signedIn = () => auth !== null && typeof auth.uid === 'string';
     const isPasswordUser = () => signedIn() && auth.signInProvider === 'password';
-    const isAdmin = () => signedIn() && exists(`admins/${auth.uid}`);
+    const isAdmin = () => isPasswordUser()
+      && exists(`admins/${auth.uid}`)
+      && get(`admins/${auth.uid}`).data.role === 'admin';
     const hasCurrentGameSession = () => {
       const cp = 'game_config/current';
       if (!exists(cp)) return false;
@@ -226,6 +228,12 @@ export class SimulatedFirestore {
     if (col === 'admins' && id && sub && subId) {
       return signedIn() && auth.uid === id && isAdmin();
     }
+    if (col === 'admin_config' && id === 'invite' && !sub) {
+      return isAdmin();
+    }
+    if (col === 'playerRegistrations' && id && !sub) {
+      return isAdmin() || (signedIn() && auth.uid === id);
+    }
     if (col === 'privateLocations' && id && !sub) {
       return signedIn() && auth.uid === id;
     }
@@ -237,9 +245,11 @@ export class SimulatedFirestore {
       if (resource === null) return true;
       if (!hasCurrentGameSession()) return false;
       const cfg = get('game_config/current').data;
+      if (!['DAY1_ACTIVE', 'DAY2_ACTIVE'].includes(cfg.gameStatus)) return false;
       const targetUser = get(`users/${id}`)?.data;
       if (!targetUser) return false;
-      return resource.gameSessionId === cfg.gameSessionId
+      return ['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY'].includes(resource.revealScope)
+        && resource.gameSessionId === cfg.gameSessionId
         && isTs(resource.expiresAt)
         && resource.expiresAt.toMillis() > this.serverNowMs
         && targetUser.status !== 'EMERGENCY'
@@ -248,17 +258,38 @@ export class SimulatedFirestore {
     if (col === 'emergencyLocationProjections' && id && !sub) {
       return isAdmin() || (signedIn() && auth.uid === id);
     }
+    if (col === 'gameLogs' && id && !sub) {
+      if (isAdmin()) return true;
+      if (!isCurrentParticipant(auth.uid)) return false;
+      const resource = snapshotMap.get(path) ?? null;
+      return resource === null || resource.gameSessionId === get('game_config/current').data.gameSessionId;
+    }
+    if (col === 'teamStates' && (id === 'A' || id === 'B') && sub === 'players' && subId) {
+      if (isAdmin()) return true;
+      if (!isCurrentParticipant(auth.uid)) return false;
+      const me = get(`users/${auth.uid}`).data;
+      if (me.team !== id) return false;
+      const resource = snapshotMap.get(path) ?? null;
+      return resource === null || resource.gameSessionId === get('game_config/current').data.gameSessionId;
+    }
     if (col === 'users' && id && !sub) {
-      return signedIn() && (isAdmin() || isCurrentParticipant(auth.uid) || auth.uid === id);
+      if (!signedIn()) return false;
+      if (auth.uid === id || isAdmin()) return true;
+      if (!isCurrentParticipant(auth.uid)) return false;
+      const resource = snapshotMap.get(path) ?? null;
+      return resource === null || resource.gameSessionId === get('game_config/current').data.gameSessionId;
     }
     if (col === 'missions' && id && !sub) {
       return isAdmin() || (signedIn() && isCurrentParticipant(auth.uid));
     }
     if (col === 'missionCompletions' && id && !sub) {
-      return signedIn() && (isAdmin() || isCurrentParticipant(auth.uid));
+      if (isAdmin()) return true;
+      if (!isCurrentParticipant(auth.uid)) return false;
+      const resource = snapshotMap.get(path) ?? null;
+      return resource === null || resource.gameSessionId === get('game_config/current').data.gameSessionId;
     }
     if (col === 'game_config' && id && !sub) {
-      return isAdmin() || (signedIn() && isCurrentParticipant(auth.uid));
+      return id === 'current' && (isAdmin() || (signedIn() && isCurrentParticipant(auth.uid)));
     }
     return false;
   }
@@ -267,7 +298,10 @@ export class SimulatedFirestore {
     const exists = p => this.docs.has(p);
     const get = p => ({ data: this.docs.get(p) });
     const signedIn = () => auth !== null && typeof auth.uid === 'string';
-    const isAdmin = () => signedIn() && exists(`admins/${auth.uid}`);
+    const isPasswordUser = () => signedIn() && auth.signInProvider === 'password';
+    const isAdmin = () => isPasswordUser()
+      && exists(`admins/${auth.uid}`)
+      && get(`admins/${auth.uid}`).data.role === 'admin';
     const hasCurrentGameSession = () => {
       const cp = 'game_config/current';
       if (!exists(cp)) return false;
@@ -284,26 +318,18 @@ export class SimulatedFirestore {
       return (u.team === 'A' || u.team === 'B') && u.gameSessionId === get('game_config/current').data.gameSessionId;
     };
 
-    if (collectionName === 'joinCodes') {
+    if (collectionName === 'joinCodes' || collectionName === 'admin_config') {
       return isAdmin();
     }
-    if (collectionName === 'users') {
-      return signedIn() && (isAdmin() || isCurrentParticipant(auth.uid));
-    }
-    if (collectionName === 'missions') {
+    if (collectionName === 'users' || collectionName === 'missions' || collectionName === 'missionCompletions' || collectionName === 'gameLogs') {
       return isAdmin() || (signedIn() && isCurrentParticipant(auth.uid));
     }
-    if (collectionName === 'missionCompletions') {
-      return signedIn() && (isAdmin() || isCurrentParticipant(auth.uid));
+    if (collectionName === 'teamStates/A/players' || collectionName === 'teamStates/B/players') {
+      const team = collectionName.split('/')[1];
+      return isAdmin() || (isCurrentParticipant(auth.uid) && get(`users/${auth.uid}`).data.team === team);
     }
-    if (collectionName === 'exposedLocations') {
+    if (collectionName === 'exposedLocations' || collectionName === 'emergencyLocationProjections' || collectionName === 'game_config') {
       return isAdmin();
-    }
-    if (collectionName === 'emergencyLocationProjections') {
-      return isAdmin();
-    }
-    if (collectionName === 'game_config') {
-      return isAdmin() || (signedIn() && isCurrentParticipant(auth.uid));
     }
     return false;
   }
@@ -325,8 +351,10 @@ export class SimulatedFirestore {
     const getAfter = p => ({ data: afterMap.get(p) });
 
     const signedIn = () => auth !== null && typeof auth.uid === 'string';
-    const isAdmin = () => signedIn() && exists(`admins/${auth.uid}`);
     const isPasswordUser = () => signedIn() && auth.signInProvider === 'password';
+    const isAdmin = () => isPasswordUser()
+      && exists(`admins/${auth.uid}`)
+      && get(`admins/${auth.uid}`).data.role === 'admin';
     const hasCurrentGameSession = () => {
       const cp = 'game_config/current';
       if (!exists(cp)) return false;
@@ -402,16 +430,46 @@ export class SimulatedFirestore {
 
     // 2. admins/{uid} & subcollections
     if (col === 'admins' && id && !sub) {
-      if (opKind !== 'create') return false;
-      const d = afterData;
-      return isAdmin()
-        && wrapKeys(d).hasOnly(['role', 'createdAt'])
-        && d.role === 'admin'
-        && isTs(d.createdAt)
-        && d.createdAt.toMillis() === nowMs;
+      return false;
     }
     if (col === 'admins' && id && sub && subId) {
       return signedIn() && auth.uid === id && isAdmin();
+    }
+
+    // 2b. admin_config/invite
+    if (col === 'admin_config' && id === 'invite' && !sub) {
+      if (opKind === 'delete') return isAdmin();
+      const d = afterData;
+      return isAdmin()
+        && wrapKeys(d).hasOnly(['currentJoinCode', 'gameSessionId', 'updatedAt'])
+        && wrapKeys(d).hasAll(['currentJoinCode', 'gameSessionId', 'updatedAt'])
+        && validJoinCodeFormat(d.currentJoinCode)
+        && typeof d.gameSessionId === 'string' && d.gameSessionId.length > 0 && !d.gameSessionId.includes('/')
+        && isInt(d.updatedAt) && d.updatedAt >= 0;
+    }
+
+    // 2c. playerRegistrations/{uid}
+    if (col === 'playerRegistrations' && id && !sub) {
+      if (opKind === 'delete') return isAdmin();
+      if (opKind !== 'create') return false;
+      const d = afterData;
+      const dk = wrapKeys(d);
+      const payloadOk = dk.hasOnly(['uid', 'gameSessionId', 'joinCode', 'registeredAt'])
+        && dk.hasAll(['uid', 'gameSessionId', 'joinCode', 'registeredAt'])
+        && d.uid === id
+        && typeof d.gameSessionId === 'string' && d.gameSessionId.length > 0 && !d.gameSessionId.includes('/')
+        && validJoinCodeFormat(d.joinCode)
+        && isTs(d.registeredAt)
+        && (isAdmin() || d.registeredAt.toMillis() === nowMs);
+      if (!payloadOk) return false;
+      if (isAdmin()) return true;
+      if (!isPasswordUser() || auth.uid !== id || isAdmin() || !hasCurrentGameSession()) return false;
+      const cfg = get('game_config/current').data;
+      if (cfg.registrationOpen !== true) return false;
+      if (!['PRE_GAME', 'DAY1_ACTIVE', 'DAY1_PAUSED', 'DAY2_PAUSED'].includes(cfg.gameStatus)) return false;
+      if (d.gameSessionId !== cfg.gameSessionId) return false;
+      const jcPath = `joinCodes/${d.joinCode}`;
+      return exists(jcPath) && get(jcPath).data.active === true && get(jcPath).data.gameSessionId === d.gameSessionId;
     }
 
     // 3. privateLocations/{uid}
@@ -428,16 +486,15 @@ export class SimulatedFirestore {
         && hasCurrentGameSession()
         && (isCurrentParticipant(id) || participantAfter)
         && wrapKeys(d).hasOnly(['gameSessionId', 'latitude', 'longitude', 'updatedAt', 'expiresAt'])
-        && wrapKeys(d).hasAll(['gameSessionId', 'latitude', 'longitude', 'updatedAt'])
+        && wrapKeys(d).hasAll(['gameSessionId', 'latitude', 'longitude', 'updatedAt', 'expiresAt'])
         && d.gameSessionId === get('game_config/current').data.gameSessionId
         && isNum(d.latitude) && d.latitude >= -90 && d.latitude <= 90
         && isNum(d.longitude) && d.longitude >= -180 && d.longitude <= 180
         && isTs(d.updatedAt)
         && d.updatedAt.toMillis() === nowMs
-        && (!wrapKeys(d).hasAny(['expiresAt'])
-          || (isTs(d.expiresAt)
-            && d.expiresAt.toMillis() > nowMs
-            && d.expiresAt.toMillis() <= nowMs + 49 * 60 * 60_000));
+        && isTs(d.expiresAt)
+        && d.expiresAt.toMillis() > nowMs
+        && d.expiresAt.toMillis() <= nowMs + 49 * 60 * 60_000;
     }
 
     // 4. exposedLocations/{uid}
@@ -479,8 +536,6 @@ export class SimulatedFirestore {
         const expMs = tsToMillis(data.expiresAt);
         if (expMs === null) return false;
         const periodicEndMs = activePeriodicRevealEndMs(cfg);
-        if ((!wrapKeys(data).hasAny(['revealScope']) || data.revealScope === 'INDIVIDUAL')
-          && expMs <= nowMs + 6 * 60_000) return true;
         if (data.revealScope === 'GLOBAL'
           && wrapKeys(cfg).hasAny(['locationRevealUntil'])
           && isActiveDeadline(cfg.locationRevealUntil)
@@ -517,7 +572,8 @@ export class SimulatedFirestore {
         const me = get(`users/${uid}`).data;
         const dk = wrapKeys(data);
         return dk.hasOnly(['gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt', 'revealScope', 'playerId'])
-          && dk.hasAll(['gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt'])
+          && dk.hasAll(['gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt', 'revealScope'])
+          && ['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY'].includes(data.revealScope)
           && (!dk.hasAny(['playerId']) || data.playerId === uid)
           && data.gameSessionId === cfg.gameSessionId
           && isNum(data.latitude) && data.latitude >= -90 && data.latitude <= 90
@@ -526,6 +582,7 @@ export class SimulatedFirestore {
           && data.capturedAt.toMillis() === nowMs
           && isTs(data.expiresAt)
           && nowMs < data.expiresAt.toMillis()
+          && data.expiresAt.toMillis() <= nowMs + 61 * 60_000
           && validScope(data, uid)
           && isCurrentParticipant(uid)
           && me.status !== 'EMERGENCY'
@@ -537,9 +594,10 @@ export class SimulatedFirestore {
         if (!validOwnerWrite(id)) return false;
         const oldData = beforeData;
         const newData = afterData;
-        const oldScope = wrapKeys(oldData).hasAny(['revealScope']) ? oldData.revealScope : 'INDIVIDUAL';
-        const newScope = wrapKeys(newData).hasAny(['revealScope']) ? newData.revealScope : 'INDIVIDUAL';
-        if (!wrapKeys(oldData).hasAny(['gameSessionId']) || !hasCurrentGameSession()) return true;
+        const oldScope = oldData.revealScope;
+        const newScope = newData.revealScope;
+        if (!wrapKeys(oldData).hasAny(['gameSessionId', 'revealScope']) || !hasCurrentGameSession()) return true;
+        if (!['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY'].includes(oldScope)) return true;
         if (oldData.gameSessionId !== get('game_config/current').data.gameSessionId) return true;
         if (!isTs(oldData.expiresAt) || oldData.expiresAt.toMillis() <= nowMs) return true;
         if (oldScope === 'PENALTY' && newScope === 'PENALTY'
@@ -550,7 +608,7 @@ export class SimulatedFirestore {
             || (newScope === oldScope && newData.expiresAt.toMillis() > oldData.expiresAt.toMillis() + 5000))) {
           return true;
         }
-        return oldScope === 'INDIVIDUAL';
+        return false;
       }
       return false;
     }
@@ -584,178 +642,275 @@ export class SimulatedFirestore {
         && d.expiresAt.toMillis() <= nowMs + 3 * 60_000;
     }
 
+    // 5b. gameLogs/{logId}
+    if (col === 'gameLogs' && id && !sub) {
+      if (opKind === 'delete') return isAdmin();
+      if (opKind !== 'create') return false;
+      const d = afterData;
+      const dk = wrapKeys(d);
+      const validPayload = typeof id === 'string' && id.length > 0 && id.length <= 128 && !id.includes('/')
+        && dk.hasOnly(['id', 'gameSessionId', 'timestamp', 'message', 'type', 'actorUid'])
+        && dk.hasAll(['id', 'gameSessionId', 'timestamp', 'message', 'type', 'actorUid'])
+        && d.id === id
+        && typeof d.gameSessionId === 'string' && d.gameSessionId.length > 0 && d.gameSessionId.length <= 128 && !d.gameSessionId.includes('/')
+        && ['CAPTURE', 'MISSION', 'SYSTEM', 'EMERGENCY'].includes(d.type)
+        && typeof d.message === 'string' && d.message.length >= 1 && d.message.length <= 300
+        && typeof d.actorUid === 'string' && d.actorUid.length >= 1 && d.actorUid.length <= 128
+        && (isAdmin()
+          ? (isTs(d.timestamp) || (isInt(d.timestamp) && d.timestamp >= 0))
+          : (isTs(d.timestamp) && d.timestamp.toMillis() === nowMs && d.actorUid === auth.uid));
+      if (!validPayload) return false;
+      if (isAdmin()) return true;
+      if (!isCurrentParticipant(auth.uid)) return false;
+      const cfgBefore = get('game_config/current').data;
+      if (d.gameSessionId !== cfgBefore.gameSessionId) return false;
+      const cfgAfter = existsAfter('game_config/current') ? getAfter('game_config/current').data : null;
+      const meBefore = get(`users/${auth.uid}`).data;
+      const meAfter = existsAfter(`users/${auth.uid}`) ? getAfter(`users/${auth.uid}`).data : null;
+      const linkedConfig = cfgAfter !== null
+        && wrapKeys(cfgAfter).hasAny(['lastLogId'])
+        && cfgAfter.lastLogId === id
+        && (!wrapKeys(cfgBefore).hasAny(['lastLogId']) || cfgBefore.lastLogId !== id);
+      const linkedZone = d.type === 'SYSTEM'
+        && meAfter !== null
+        && wrapKeys(meAfter).hasAny(['lastLogId', 'protectionZone'])
+        && meAfter.lastLogId === id
+        && (!wrapKeys(meBefore).hasAny(['lastLogId']) || meBefore.lastLogId !== id)
+        && (!wrapKeys(meBefore).hasAny(['protectionZone'])
+          ? meAfter.protectionZone !== 'NONE'
+          : meAfter.protectionZone !== meBefore.protectionZone);
+      return linkedConfig || linkedZone;
+    }
+
+    // 5c. teamStates/{team}/players/{uid}
+    if (col === 'teamStates' && ['A', 'B'].includes(id) && sub === 'players' && subId) {
+      if (opKind === 'delete') return isAdmin();
+      const team = id;
+      const uid = subId;
+      const validSchema = data => {
+        const dk = wrapKeys(data);
+        return dk.hasOnly(['id', 'team', 'gameSessionId', 'lastStation', 'shinkansenStartTime', 'shinkansenSegmentCount', 'invincibleCards'])
+          && dk.hasAll(['id', 'team', 'gameSessionId', 'shinkansenSegmentCount', 'invincibleCards'])
+          && data.id === uid
+          && data.team === team
+          && typeof data.gameSessionId === 'string' && data.gameSessionId.length > 0 && !data.gameSessionId.includes('/')
+          && isInt(data.shinkansenSegmentCount) && data.shinkansenSegmentCount >= 0 && data.shinkansenSegmentCount <= 100
+          && isInt(data.invincibleCards) && data.invincibleCards >= 0 && data.invincibleCards <= 100
+          && (!dk.hasAny(['lastStation']) || (typeof data.lastStation === 'string' && data.lastStation.length <= 250))
+          && (!dk.hasAny(['shinkansenStartTime']) || data.shinkansenStartTime === null || (isInt(data.shinkansenStartTime) && data.shinkansenStartTime >= 0));
+      };
+      if (opKind === 'create') {
+        if (isAdmin()) return validSchema(afterData);
+        const d = afterData;
+        return signedIn() && isPasswordUser() && !isAdmin() && auth.uid === uid
+          && validSchema(d)
+          && hasCurrentGameSession()
+          && d.gameSessionId === get('game_config/current').data.gameSessionId
+          && existsAfter(`users/${uid}`)
+          && getAfter(`users/${uid}`).data.team === team
+          && getAfter(`users/${uid}`).data.gameSessionId === d.gameSessionId
+          && d.invincibleCards === 0
+          && d.shinkansenSegmentCount === 0
+          && (!wrapKeys(d).hasAny(['lastStation']) || d.lastStation === '')
+          && (!wrapKeys(d).hasAny(['shinkansenStartTime']) || d.shinkansenStartTime === null);
+      }
+      if (opKind === 'update') {
+        if (isAdmin()) return validSchema(afterData);
+        const b = beforeData;
+        const a = afterData;
+        const diff = affectedKeysDiff(a, b);
+        if (!signedIn() || !validSchema(a) || diff.size() === 0) return false;
+        if (a.id !== b.id || a.team !== b.team || a.gameSessionId !== b.gameSessionId) return false;
+        if (!hasCurrentGameSession() || !isCurrentParticipant(auth.uid)) return false;
+        const cfg = get('game_config/current').data;
+        if (a.gameSessionId !== cfg.gameSessionId) return false;
+        const me = get(`users/${auth.uid}`).data;
+        if (me.team !== team) return false;
+        const isActivePhase = ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'].includes(cfg.gameStatus);
+        const myRole = team === 'A' ? cfg.teamARole : cfg.teamBRole;
+
+        if (auth.uid === uid) {
+          if (diff.hasOnly(['lastStation'])) {
+            return me.status !== 'RETIRED' && cfg.gameStatus !== 'GAME_OVER'
+              && wrapKeys(a).hasAny(['lastStation']) && typeof a.lastStation === 'string' && Buffer.byteLength(a.lastStation, 'utf8') <= 250;
+          }
+          if (diff.hasOnly(['shinkansenStartTime']) && a.shinkansenStartTime === null && existsAfter(`users/${uid}`)) {
+            const uAfter = getAfter(`users/${uid}`).data;
+            if ((me.status === 'ACTIVE' && isActivePhase && myRole === 'RUNNER'
+              && isInt(b.shinkansenStartTime) && b.shinkansenStartTime > 0 && uAfter.status === 'WAITING')
+              || (me.status !== 'RETIRED' && ['EMERGENCY', 'RETIRED'].includes(uAfter.status))) {
+              return true;
+            }
+          }
+          if (diff.hasAny(['shinkansenStartTime', 'shinkansenSegmentCount'])) {
+            if (me.status !== 'ACTIVE' || !isActivePhase || myRole !== 'RUNNER') return false;
+            if (diff.hasOnly(['shinkansenSegmentCount'])) {
+              return isInt(b.shinkansenStartTime) && b.shinkansenStartTime > 0
+                && a.shinkansenSegmentCount === b.shinkansenSegmentCount + 1;
+            }
+            if (diff.hasOnly(['shinkansenStartTime', 'shinkansenSegmentCount'])
+              && (!diff.hasAny(['shinkansenSegmentCount']) || a.shinkansenSegmentCount === 0)) {
+              return (((!wrapKeys(b).hasAny(['shinkansenStartTime']) || b.shinkansenStartTime === 0 || b.shinkansenStartTime === null)
+                && isInt(a.shinkansenStartTime) && a.shinkansenStartTime >= nowMs - 60_000 && a.shinkansenStartTime <= nowMs + 60_000)
+                || ((a.shinkansenStartTime === 0 || a.shinkansenStartTime === null)
+                  && isInt(b.shinkansenStartTime) && b.shinkansenStartTime > 0
+                  && nowMs <= b.shinkansenStartTime + 60_000 && b.shinkansenSegmentCount === 0));
+            }
+            return false;
+          }
+          if (diff.hasOnly(['invincibleCards']) && me.status === 'ACTIVE') {
+            if (a.invincibleCards === b.invincibleCards - 1 && isActivePhase && myRole === 'RUNNER' && b.invincibleCards >= 1
+              && (!wrapKeys(me).hasAny(['invincibleUntil']) || !isInt(me.invincibleUntil) || me.invincibleUntil <= nowMs)
+              && existsAfter(`users/${uid}`)) {
+              const uAfter = getAfter(`users/${uid}`).data;
+              return isInt(uAfter.invincibleUntil) && uAfter.invincibleUntil >= nowMs + 1_740_000 && uAfter.invincibleUntil <= nowMs + 1_860_000;
+            }
+            if (a.invincibleCards === b.invincibleCards + 1 && isActivePhase && existsAfter(`users/${uid}`)) {
+              const uAfter = getAfter(`users/${uid}`).data;
+              if (wrapKeys(uAfter).hasAny(['lastCompletionId']) && typeof uAfter.lastCompletionId === 'string') {
+                const compPath = `missionCompletions/${uAfter.lastCompletionId}`;
+                if (!exists(compPath) && existsAfter(compPath)
+                  && getAfter(compPath).data.completedBy === uid
+                  && getAfter(compPath).data.team === team
+                  && getAfter(compPath).data.gameSessionId === cfg.gameSessionId
+                  && getAfter(compPath).data.luckyReward === true) {
+                  return true;
+                }
+              }
+            }
+          } else {
+            return false;
+          }
+        }
+
+        // Capture reward update for teammate
+        if (!diff.hasOnly(['invincibleCards']) || a.invincibleCards !== b.invincibleCards + 1) return false;
+        if (!isActivePhase || cfg.victoryMode === 'SURVIVAL' || myRole !== 'ONI' || me.status !== 'ACTIVE') return false;
+        if (!existsAfter('game_config/current')) return false;
+        const cfgAfter = getAfter('game_config/current').data;
+        if (cfgAfter.teamARole === cfg.teamARole || cfgAfter.teamBRole === cfg.teamBRole) return false;
+        if (!wrapKeys(cfgAfter).hasAll(['lastCaptureTargetId', 'lastCaptureEventId'])) return false;
+        const tPath = `users/${uid}`;
+        return exists(tPath) && existsAfter(tPath)
+          && get(tPath).data.team === team && get(tPath).data.gameSessionId === cfg.gameSessionId
+          && !['EMERGENCY', 'RETIRED'].includes(get(tPath).data.status)
+          && getAfter(tPath).data.status === 'ACTIVE';
+      }
+      return false;
+    }
+
     // 6. users/{uid}
     if (col === 'users' && id && !sub) {
       if (opKind === 'delete') return isAdmin();
       if (opKind === 'create') {
         if (!isPasswordUser() || isAdmin() || auth.uid !== id || !hasCurrentGameSession()) return false;
         const cfg = get('game_config/current').data;
-        if (cfg.gameStatus === 'GAME_OVER') return false;
-        if (cfg.gameStatus !== 'PRE_GAME' && cfg.registrationOpen !== true) return false;
+        if (cfg.registrationOpen !== true) return false;
+        if (!['PRE_GAME', 'DAY1_ACTIVE', 'DAY1_PAUSED', 'DAY2_PAUSED'].includes(cfg.gameStatus)) return false;
         const d = afterData;
         const dk = wrapKeys(d);
-        if (!dk.hasOnly([
-          'id', 'name', 'role', 'team', 'color', 'score', 'status',
-          'gameSessionId', 'invincibleCards', 'joinCode', 'lastCompletionId', 'lastStation',
-          'protectionZone', 'shinkansenSegmentCount', 'penaltyRevealUntil',
-        ])) return false;
-        if (!dk.hasAll(['id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId', 'invincibleCards', 'joinCode'])) return false;
-        if (!validJoinCodeFormat(d.joinCode)) return false;
-        const jcPath = `joinCodes/${d.joinCode}`;
-        if (!exists(jcPath)) return false;
-        const jc = get(jcPath).data;
-        if (jc.active !== true || jc.gameSessionId !== cfg.gameSessionId) return false;
-        return (!dk.hasAny(['lastStation']) || (typeof d.lastStation === 'string' && Buffer.byteLength(d.lastStation, 'utf8') <= 250))
-          && (!dk.hasAny(['lastCompletionId']) || (typeof d.lastCompletionId === 'string' && d.lastCompletionId.length <= 200))
-          && (!dk.hasAny(['protectionZone']) || ['NONE', 'GREEN_CAR', 'SAFE_ZONE'].includes(d.protectionZone))
-          && (!dk.hasAny(['shinkansenSegmentCount']) || (isInt(d.shinkansenSegmentCount) && d.shinkansenSegmentCount >= 0))
-          && (!dk.hasAny(['penaltyRevealUntil']) || (isInt(d.penaltyRevealUntil) && d.penaltyRevealUntil >= 0))
-          && d.id === id
-          && typeof d.name === 'string' && Buffer.byteLength(d.name, 'utf8') > 0 && Buffer.byteLength(d.name, 'utf8') <= 80
+        if (!dk.hasOnly(['id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId'])) return false;
+        if (!dk.hasAll(['id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId'])) return false;
+        if (!existsAfter(`playerRegistrations/${id}`)) return false;
+        const reg = getAfter(`playerRegistrations/${id}`).data;
+        if (reg.uid !== id || reg.gameSessionId !== d.gameSessionId) return false;
+        return d.id === id
+          && typeof d.name === 'string' && d.name.length > 0 && Buffer.byteLength(d.name, 'utf8') <= 80
           && d.role === 'RUNNER'
           && (d.team === 'A' || d.team === 'B')
-          && typeof d.color === 'string' && d.color.length > 0 && d.color.length <= 32
+          && d.color === (d.team === 'A' ? '#ef4444' : '#3b82f6')
           && d.status === 'ACTIVE'
           && isInt(d.score) && d.score === 0
-          && isInt(d.invincibleCards) && d.invincibleCards === 0
           && d.gameSessionId === cfg.gameSessionId;
       }
 
       // update
       if (isAdmin() && hasNoCoordinates(afterData)) return true;
 
-      // validSelfUserUpdate
       const validSelf = () => {
         const b = beforeData;
         const a = afterData;
         const ak = wrapKeys(a);
         const bk = wrapKeys(b);
         const diff = affectedKeysDiff(a, b);
-        const hasCfg = hasCurrentGameSession();
-        if (!hasCfg && diff.hasAny(['protectionZone', 'shinkansenStartTime', 'shinkansenSegmentCount', 'invincibleCards', 'invincibleUntil'])) {
-          // mirrors rules get(configPath).data usage safely
-        }
         const cfg = exists('game_config/current') ? get('game_config/current').data : {};
+        const hasCfg = hasCurrentGameSession();
         const isActivePhase = hasCfg && ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'].includes(cfg.gameStatus);
         const myRole = hasCfg ? (b.team === 'A' ? cfg.teamARole : cfg.teamBRole) : '';
 
-        if (!isCurrentParticipant(id) || auth.uid !== id || !hasNoCoordinates(a)
-          || a.id !== b.id || a.team !== b.team || a.role !== b.role || a.gameSessionId !== b.gameSessionId) {
+        if (!isCurrentParticipant(id) || auth.uid !== id || !hasNoCoordinates(a) || diff.size() === 0
+          || a.id !== b.id || a.name !== b.name || a.team !== b.team || a.role !== b.role
+          || a.color !== b.color || a.gameSessionId !== b.gameSessionId) {
           return false;
         }
-        if (bk.hasAny(['joinCode']) && (!ak.hasAny(['joinCode']) || a.joinCode !== b.joinCode)) {
+        if (!diff.hasOnly(['protectionZone', 'lastLogId', 'status', 'waitingUntil', 'invincibleUntil', 'score', 'lastCompletionId'])) {
           return false;
         }
 
-        if (diff.hasOnly(['name']) && typeof a.name === 'string' && Buffer.byteLength(a.name, 'utf8') > 0 && Buffer.byteLength(a.name, 'utf8') <= 80) return true;
-        if (diff.hasOnly(['lastStation']) && typeof a.lastStation === 'string' && Buffer.byteLength(a.lastStation, 'utf8') <= 250) return true;
-        if (diff.hasOnly(['name', 'lastStation'])
-          && typeof a.name === 'string' && Buffer.byteLength(a.name, 'utf8') > 0 && Buffer.byteLength(a.name, 'utf8') <= 80
-          && typeof a.lastStation === 'string' && Buffer.byteLength(a.lastStation, 'utf8') <= 250) return true;
-
-        if (diff.hasOnly(['protectionZone'])
-          && isActivePhase && b.status === 'ACTIVE' && myRole === 'RUNNER'
-          && ['NONE', 'GREEN_CAR', 'SAFE_ZONE'].includes(a.protectionZone)) return true;
-
-        if (diff.hasOnly(['shinkansenStartTime', 'shinkansenSegmentCount'])
-          && isActivePhase && b.status === 'ACTIVE' && myRole === 'RUNNER'
-          && isInt(a.shinkansenSegmentCount) && a.shinkansenSegmentCount >= 0
-          && (
-            ((!bk.hasAny(['shinkansenStartTime']) || b.shinkansenStartTime === 0 || b.shinkansenStartTime === null)
-              && isInt(a.shinkansenStartTime)
-              && a.shinkansenStartTime >= nowMs - 60_000
-              && a.shinkansenStartTime <= nowMs + 60_000
-              && a.shinkansenSegmentCount === 0)
-            || ((a.shinkansenStartTime === 0 || a.shinkansenStartTime === null)
-              && bk.hasAny(['shinkansenStartTime'])
-              && isInt(b.shinkansenStartTime)
-              && nowMs <= b.shinkansenStartTime + 60_000
-              && (!bk.hasAny(['shinkansenSegmentCount']) || b.shinkansenSegmentCount === 0)
-              && a.shinkansenSegmentCount === 0)
-          )) return true;
-
-        if (diff.hasOnly(['shinkansenSegmentCount'])
-          && isActivePhase && b.status === 'ACTIVE' && myRole === 'RUNNER'
-          && bk.hasAny(['shinkansenStartTime']) && isInt(b.shinkansenStartTime) && b.shinkansenStartTime > 0
-          && isInt(a.shinkansenSegmentCount)
-          && a.shinkansenSegmentCount === (bk.hasAny(['shinkansenSegmentCount']) && isInt(b.shinkansenSegmentCount) ? b.shinkansenSegmentCount : 0) + 1) {
-          return true;
-        }
-
-        if (diff.hasOnly(['shinkansenStartTime'])
-          && isActivePhase && b.status === 'ACTIVE' && myRole === 'RUNNER'
-          && (
-            ((!bk.hasAny(['shinkansenStartTime']) || b.shinkansenStartTime === 0 || b.shinkansenStartTime === null)
-              && isInt(a.shinkansenStartTime)
-              && a.shinkansenStartTime >= nowMs - 60_000
-              && a.shinkansenStartTime <= nowMs + 60_000)
-            || ((a.shinkansenStartTime === 0 || a.shinkansenStartTime === null)
-              && bk.hasAny(['shinkansenStartTime'])
-              && isInt(b.shinkansenStartTime)
-              && nowMs <= b.shinkansenStartTime + 60_000
-              && (!bk.hasAny(['shinkansenSegmentCount']) || b.shinkansenSegmentCount === 0))
-          )) return true;
-
-        // Waiting resume
-        if (diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime'])
-          && b.status === 'WAITING' && a.status === 'ACTIVE'
-          && isInt(b.waitingUntil) && b.waitingUntil <= nowMs
-          && a.waitingUntil === 0
-          && (a.shinkansenStartTime === null || a.shinkansenStartTime === 0)) return true;
-
-        // Manual waiting start
-        if (diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime'])
-          && isActivePhase && myRole === 'RUNNER'
-          && b.status === 'ACTIVE' && a.status === 'WAITING'
-          && (a.shinkansenStartTime === null || a.shinkansenStartTime === 0)
-          && validPostShinkansenWaitingBound(cfg, a.waitingUntil)) return true;
-
-        // Invincibility card use
-        if (diff.hasOnly(['invincibleCards', 'invincibleUntil'])
-          && isActivePhase && myRole === 'RUNNER' && b.status === 'ACTIVE'
-          && (!bk.hasAny(['invincibleUntil']) || !isInt(b.invincibleUntil) || b.invincibleUntil <= nowMs)
-          && isInt(b.invincibleCards) && b.invincibleCards >= 1
-          && a.invincibleCards === b.invincibleCards - 1
-          && isInt(a.invincibleUntil)
-          && a.invincibleUntil >= nowMs + 1_740_000
-          && a.invincibleUntil <= nowMs + 1_860_000) return true;
-
-        // Safety action
-        if (diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime', 'invincibleUntil'])
-          && b.status !== 'RETIRED'
-          && (a.status === 'EMERGENCY' || a.status === 'RETIRED')
-          && a.waitingUntil === 0
-          && (a.shinkansenStartTime === null || a.shinkansenStartTime === 0)
-          && a.invincibleUntil === 0) return true;
-
-        // Mission reward update
-        if (diff.hasAny(['score'])) {
-          if (!diff.hasOnly(['score', 'invincibleCards', 'lastCompletionId'])
-            || !ak.hasAny(['lastCompletionId'])
-            || typeof a.lastCompletionId !== 'string') return false;
+        if (diff.hasAny(['score', 'lastCompletionId'])) {
+          if (!diff.hasOnly(['score', 'lastCompletionId']) || !diff.hasAll(['score', 'lastCompletionId'])
+            || !ak.hasAny(['lastCompletionId']) || typeof a.lastCompletionId !== 'string') return false;
           const compPath = `missionCompletions/${a.lastCompletionId}`;
           if (exists(compPath) || !existsAfter(compPath)) return false;
           const comp = getAfter(compPath).data;
           if (comp.completedBy !== id || comp.team !== b.team || comp.gameSessionId !== b.gameSessionId) return false;
           if (a.lastCompletionId !== `${b.team}_${b.gameSessionId}_${comp.missionId}`) return false;
-          if (!isInt(b.score) || !isInt(a.score) || a.score !== b.score + comp.points) return false;
-          if (comp.points <= 0 || comp.points > 100) return false;
-          if (a.invincibleCards === b.invincibleCards) return true;
-          return isInt(b.invincibleCards)
-            && a.invincibleCards === b.invincibleCards + 1
-            && wrapKeys(comp).hasAny(['luckyReward'])
-            && comp.luckyReward === true;
+          return isInt(b.score) && isInt(a.score) && a.score === b.score + comp.points && comp.points > 0 && comp.points <= 100;
         }
-        return false;
+
+        if (diff.hasAny(['status', 'waitingUntil'])) {
+          if (['EMERGENCY', 'RETIRED'].includes(a.status)) {
+            return diff.hasOnly(['status', 'waitingUntil', 'invincibleUntil'])
+              && ak.hasAny(['invincibleUntil']) && b.status !== 'RETIRED'
+              && a.waitingUntil === 0 && a.invincibleUntil === 0 && hasCfg && b.gameSessionId === cfg.gameSessionId;
+          }
+          if (a.status === 'ACTIVE') {
+            return diff.hasOnly(['status', 'waitingUntil']) && b.status === 'WAITING'
+              && isInt(b.waitingUntil) && b.waitingUntil <= nowMs && a.waitingUntil === 0
+              && isActivePhase && b.gameSessionId === cfg.gameSessionId;
+          }
+          if (a.status === 'WAITING') {
+            const tsPath = `teamStates/${b.team}/players/${id}`;
+            return diff.hasOnly(['status', 'waitingUntil']) && b.status === 'ACTIVE'
+              && isActivePhase && myRole === 'RUNNER' && b.gameSessionId === cfg.gameSessionId
+              && validPostShinkansenWaitingBound(cfg, a.waitingUntil)
+              && exists(tsPath) && existsAfter(tsPath)
+              && isInt(get(tsPath).data.shinkansenStartTime) && get(tsPath).data.shinkansenStartTime > 0
+              && getAfter(tsPath).data.shinkansenStartTime === null;
+          }
+          return false;
+        }
+
+        if (diff.hasAny(['invincibleUntil'])) {
+          const tsPath = `teamStates/${b.team}/players/${id}`;
+          return diff.hasOnly(['invincibleUntil'])
+            && isActivePhase && myRole === 'RUNNER' && b.status === 'ACTIVE'
+            && (!bk.hasAny(['invincibleUntil']) || !isInt(b.invincibleUntil) || b.invincibleUntil <= nowMs)
+            && isInt(a.invincibleUntil) && a.invincibleUntil >= nowMs + 1_740_000 && a.invincibleUntil <= nowMs + 1_860_000
+            && exists(tsPath) && existsAfter(tsPath)
+            && isInt(get(tsPath).data.invincibleCards) && get(tsPath).data.invincibleCards >= 1
+            && getAfter(tsPath).data.invincibleCards === get(tsPath).data.invincibleCards - 1;
+        }
+
+        // protectionZone
+        const logPath = `gameLogs/${a.lastLogId}`;
+        return diff.hasOnly(['protectionZone', 'lastLogId']) && diff.hasAll(['protectionZone', 'lastLogId'])
+          && b.status === 'ACTIVE' && isActivePhase && myRole === 'RUNNER'
+          && ['NONE', 'GREEN_CAR', 'SAFE_ZONE'].includes(a.protectionZone)
+          && (!bk.hasAny(['protectionZone']) ? a.protectionZone !== 'NONE' : a.protectionZone !== b.protectionZone)
+          && typeof a.lastLogId === 'string' && a.lastLogId.length > 0 && a.lastLogId.length <= 128
+          && (!bk.hasAny(['lastLogId']) || a.lastLogId !== b.lastLogId)
+          && !exists(logPath) && existsAfter(logPath)
+          && getAfter(logPath).data.actorUid === id
+          && getAfter(logPath).data.gameSessionId === b.gameSessionId
+          && getAfter(logPath).data.type === 'SYSTEM';
       };
 
-      // validParticipantCaptureUpdate
       const validCaptureUser = () => {
         if (!signedIn() || !isCurrentParticipant(auth.uid) || !hasNoCoordinates(afterData)) return false;
         if (!exists('game_config/current') || !existsAfter('game_config/current')) return false;
         const b = beforeData;
         const a = afterData;
-        const ak = wrapKeys(a);
         const bk = wrapKeys(b);
         const diff = affectedKeysDiff(a, b);
         const curConfig = get('game_config/current').data;
@@ -767,11 +922,12 @@ export class SimulatedFirestore {
         if (a.id !== b.id || a.name !== b.name || a.team !== b.team || a.role !== b.role || a.score !== b.score
           || a.gameSessionId !== b.gameSessionId || a.gameSessionId !== curConfig.gameSessionId) return false;
         if (bk.hasAny(['color']) && a.color !== b.color) return false;
-        if (bk.hasAny(['joinCode']) && (!ak.hasAny(['joinCode']) || a.joinCode !== b.joinCode)) return false;
         if (!['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'].includes(curConfig.gameStatus)) return false;
         if (myRole !== 'ONI' || me.status !== 'ACTIVE') return false;
         if (!isSurvival ? afterConfig.teamARole === curConfig.teamARole : afterConfig.teamARole !== curConfig.teamARole) return false;
         if (b.status === 'EMERGENCY' || b.status === 'RETIRED') return false;
+        if (!wrapKeys(afterConfig).hasAll(['lastCaptureTargetId', 'lastCaptureEventId'])) return false;
+        if (wrapKeys(curConfig).hasAny(['lastCaptureEventId']) && afterConfig.lastCaptureEventId === curConfig.lastCaptureEventId) return false;
 
         if (isSurvival
           && b.team !== me.team
@@ -793,10 +949,9 @@ export class SimulatedFirestore {
           return true;
         }
         if (!isSurvival && b.team === me.team
-          && diff.hasOnly(['status', 'waitingUntil', 'invincibleCards'])
+          && diff.hasOnly(['status', 'waitingUntil'])
           && a.status === 'ACTIVE'
-          && a.waitingUntil === 0
-          && a.invincibleCards === (bk.hasAny(['invincibleCards']) ? b.invincibleCards : 0) + 1) {
+          && a.waitingUntil === 0) {
           return true;
         }
         return false;
@@ -829,7 +984,7 @@ export class SimulatedFirestore {
       if (data.completedBy !== auth.uid || data.gameSessionId !== config.gameSessionId
         || data.team !== user.team || user.status !== 'ACTIVE') return false;
       if (mk.hasAny(['isFinalMission']) && mission.isFinalMission !== data.isFinalMission) return false;
-      if (!isInt(data.points) || data.points !== mission.points || typeof data.isFinalMission !== 'boolean') return false;
+      if (!isInt(data.points) || data.points <= 0 || data.points > 100 || data.points !== mission.points || typeof data.isFinalMission !== 'boolean') return false;
       if (!['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'].includes(config.gameStatus)) return false;
 
       const finalOk = data.isFinalMission === true
@@ -850,13 +1005,29 @@ export class SimulatedFirestore {
       if (!finalOk && !normalOk) return false;
       if (dk.hasAny(['luckyReward']) && typeof data.luckyReward !== 'boolean') return false;
       if (!isTs(data.completedAt) || data.completedAt.toMillis() !== nowMs) return false;
-      return id === `${data.team}_${data.gameSessionId}_${data.missionId}`;
+      if (id !== `${data.team}_${data.gameSessionId}_${data.missionId}`) return false;
+      if (!existsAfter('game_config/current') || !existsAfter(`users/${auth.uid}`)) return false;
+      const cfgAfter = getAfter('game_config/current').data;
+      const userAfter = getAfter(`users/${auth.uid}`).data;
+      if (userAfter.lastCompletionId !== id) return false;
+      const scoreOk = data.team === 'A'
+        ? (cfgAfter.teamAScore === config.teamAScore + data.points && cfgAfter.teamBScore === config.teamBScore)
+        : (cfgAfter.teamBScore === config.teamBScore + data.points && cfgAfter.teamAScore === config.teamAScore);
+      if (!scoreOk) return false;
+      if (!wrapKeys(cfgAfter).hasAny(['lastLogId']) || typeof cfgAfter.lastLogId !== 'string' || cfgAfter.lastLogId.length === 0) return false;
+      const logPath = `gameLogs/${cfgAfter.lastLogId}`;
+      return !exists(logPath) && existsAfter(logPath)
+        && getAfter(logPath).data.type === 'MISSION'
+        && getAfter(logPath).data.actorUid === auth.uid
+        && getAfter(logPath).data.gameSessionId === config.gameSessionId;
     }
 
     // 9. game_config/{configId}
     if (col === 'game_config' && id && !sub) {
       if (opKind === 'create' || opKind === 'delete') return isAdmin();
-      if (isAdmin()) return true;
+      const cfgForbidden = wrapKeys(afterData).hasAny(['currentJoinCode', 'logs']);
+      if (cfgForbidden) return false;
+      if (isAdmin()) return id === 'current';
 
       if (!signedIn() || id !== 'current' || !isCurrentParticipant(auth.uid) || !hasCurrentGameSession()) return false;
       const currentData = beforeData;
@@ -872,42 +1043,33 @@ export class SimulatedFirestore {
         return false;
       }
 
-      const validLogEntry = (entry, allowedTypes) => {
-        if (!isPlainObject(entry)) return false;
-        const ek = wrapKeys(entry);
-        return ek.hasOnly(['id', 'timestamp', 'message', 'type'])
-          && ek.hasAll(['id', 'timestamp', 'message', 'type'])
-          && typeof entry.id === 'string' && Buffer.byteLength(entry.id, 'utf8') > 0 && Buffer.byteLength(entry.id, 'utf8') <= 100
-          && isInt(entry.timestamp)
-          && entry.timestamp >= nowMs - 300_000
-          && entry.timestamp <= nowMs + 60_000
-          && typeof entry.message === 'string' && Buffer.byteLength(entry.message, 'utf8') > 0 && Buffer.byteLength(entry.message, 'utf8') <= 300
-          && allowedTypes.includes(entry.type);
+      const validLinkedLog = expectedType => {
+        if (!wrapKeys(newData).hasAny(['lastLogId']) || typeof newData.lastLogId !== 'string' || newData.lastLogId.length === 0) return false;
+        if (wrapKeys(currentData).hasAny(['lastLogId']) && newData.lastLogId === currentData.lastLogId) return false;
+        const logPath = `gameLogs/${newData.lastLogId}`;
+        return !exists(logPath) && existsAfter(logPath)
+          && getAfter(logPath).data.type === expectedType
+          && getAfter(logPath).data.actorUid === auth.uid
+          && getAfter(logPath).data.gameSessionId === currentData.gameSessionId;
       };
 
-      const validPrependedLogs = (cur, nw, allowedTypes) => {
-        const prevLogs = wrapKeys(cur).hasAny(['logs']) && Array.isArray(cur.logs) ? cur.logs : [];
-        if (!Array.isArray(nw.logs) || nw.logs.length < 1 || nw.logs.length > 200) return false;
-        const expectedLen = prevLogs.length >= 200 ? 200 : prevLogs.length + 1;
-        if (nw.logs.length !== expectedLen) return false;
-        if (!validLogEntry(nw.logs[0], allowedTypes)) return false;
-        if (prevLogs.length === 0) return true;
-        return deepEqual(nw.logs.slice(1, nw.logs.length), prevLogs.slice(0, nw.logs.length - 1));
-      };
-
-      if (diff.hasOnly(['logs']) && diff.size() === 1) {
+      if (diff.hasOnly(['lastLogId']) && diff.size() === 1) {
         const mePath = `users/${auth.uid}`;
-        const safetyChange = exists(mePath)
-          && existsAfter(mePath)
-          && get(mePath).data.status !== getAfter(mePath).data.status
-          && ['EMERGENCY', 'RETIRED'].includes(getAfter(mePath).data.status);
-        const gameplayStateChange = exists(mePath)
-          && existsAfter(mePath)
-          && ((get(mePath).data.status !== getAfter(mePath).data.status
-              && ['ACTIVE', 'WAITING'].includes(getAfter(mePath).data.status))
-            || (getAfter(mePath).data.invincibleCards < get(mePath).data.invincibleCards));
-        return ((safetyChange && validPrependedLogs(currentData, newData, ['EMERGENCY']))
-            || (gameplayStateChange && validPrependedLogs(currentData, newData, ['SYSTEM'])))
+        if (!exists(mePath) || !existsAfter(mePath)) return false;
+        if (!wrapKeys(newData).hasAny(['lastLogId']) || typeof newData.lastLogId !== 'string' || newData.lastLogId.length === 0) return false;
+        const logPath = `gameLogs/${newData.lastLogId}`;
+        if (exists(logPath) || !existsAfter(logPath)) return false;
+        const logData = getAfter(logPath).data;
+        if (logData.actorUid !== auth.uid || logData.gameSessionId !== currentData.gameSessionId) return false;
+        const meBefore = get(mePath).data;
+        const meAfter = getAfter(mePath).data;
+        const prevInv = isInt(meBefore.invincibleUntil) ? meBefore.invincibleUntil : 0;
+        const safetyChange = logData.type === 'EMERGENCY'
+          && meBefore.status !== meAfter.status && ['EMERGENCY', 'RETIRED'].includes(meAfter.status);
+        const gameplayChange = logData.type === 'SYSTEM'
+          && ((meBefore.status !== meAfter.status && ['ACTIVE', 'WAITING'].includes(meAfter.status))
+            || (isInt(meAfter.invincibleUntil) && meAfter.invincibleUntil > nowMs && meAfter.invincibleUntil > prevInv));
+        return (safetyChange || gameplayChange)
           && newData.teamARole === currentData.teamARole
           && newData.teamBRole === currentData.teamBRole
           && newData.teamAScore === currentData.teamAScore
@@ -915,7 +1077,7 @@ export class SimulatedFirestore {
           && (!wrapKeys(currentData).hasAny(['nextRevealTime']) || newData.nextRevealTime === currentData.nextRevealTime);
       }
 
-      if (diff.hasAny(['teamARole', 'teamBRole', 'lastCaptureTargetId'])) {
+      if (diff.hasAny(['teamARole', 'teamBRole', 'lastCaptureTargetId', 'lastCaptureEventId'])) {
         const mePath = `users/${auth.uid}`;
         const targetPath = `users/${newData.lastCaptureTargetId}`;
         const isSurvival = wrapKeys(currentData).hasAny(['victoryMode']) && currentData.victoryMode === 'SURVIVAL';
@@ -924,7 +1086,9 @@ export class SimulatedFirestore {
         if (!['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'].includes(currentData.gameStatus)) return false;
         if ((me.team === 'A' ? currentData.teamARole : currentData.teamBRole) !== 'ONI') return false;
         if (me.status !== 'ACTIVE') return false;
-        if (!diff.hasOnly(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore', 'nextRevealTime', 'lastCaptureTargetId', 'logs'])) return false;
+        if (!diff.hasOnly(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore', 'nextRevealTime', 'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId'])) return false;
+        if (typeof newData.lastCaptureEventId !== 'string' || newData.lastCaptureEventId.length === 0) return false;
+        if (wrapKeys(currentData).hasAny(['lastCaptureEventId']) && newData.lastCaptureEventId === currentData.lastCaptureEventId) return false;
 
         if (!isSurvival) {
           if (!validCaptureWaitingBound(currentData, newData.nextRevealTime)) return false;
@@ -963,7 +1127,7 @@ export class SimulatedFirestore {
               && newData.teamBScore === currentData.teamBScore + 50 && newData.teamAScore === currentData.teamAScore);
           if (!swapOk) return false;
         }
-        return !diff.hasAny(['logs']) || validPrependedLogs(currentData, newData, ['CAPTURE']);
+        return validLinkedLog('CAPTURE');
       }
 
       if (diff.hasAny(['teamAScore', 'teamBScore'])) {
@@ -978,13 +1142,13 @@ export class SimulatedFirestore {
         if (comp.points <= 0 || comp.points > 100) return false;
         if (newData.teamARole !== currentData.teamARole || newData.teamBRole !== currentData.teamBRole) return false;
         if (wrapKeys(currentData).hasAny(['nextRevealTime']) && newData.nextRevealTime !== currentData.nextRevealTime) return false;
-        if (diff.hasAny(['logs']) && !validPrependedLogs(currentData, newData, ['MISSION'])) return false;
+        if (!validLinkedLog('MISSION')) return false;
         if (meAfter.team === 'A') {
-          return diff.hasOnly(['teamAScore', 'logs'])
+          return diff.hasOnly(['teamAScore', 'lastLogId'])
             && newData.teamAScore === currentData.teamAScore + comp.points
             && newData.teamBScore === currentData.teamBScore;
         }
-        return diff.hasOnly(['teamBScore', 'logs'])
+        return diff.hasOnly(['teamBScore', 'lastLogId'])
           && newData.teamBScore === currentData.teamBScore + comp.points
           && newData.teamAScore === currentData.teamAScore;
       }
@@ -1068,11 +1232,15 @@ export function createActiveParticipantDb(overrides = {}) {
     active: true,
     createdAt: db.serverNowMs - 10_000,
   });
+  db.seed('admin_config/invite', {
+    currentJoinCode: joinCode,
+    gameSessionId: sessionId,
+    updatedAt: db.serverNowMs - 10_000,
+  });
   db.seed('game_config/current', {
     gameSessionId: sessionId,
     sessionStartedAt: db.serverNowMs - 3_600_000,
     sessionSchemaVersion: 2,
-    currentJoinCode: joinCode,
     registrationOpen: true,
     gameStatus: 'DAY1_ACTIVE',
     day: 1,
@@ -1094,7 +1262,6 @@ export function createActiveParticipantDb(overrides = {}) {
     missionPenaltyRevealMinutes: 60,
     shinkansenMaxMinutes: 150,
     shinkansenMaxSegments: 0,
-    logs: [],
     ...overrides.config,
   });
   return { db, sessionId, joinCode };

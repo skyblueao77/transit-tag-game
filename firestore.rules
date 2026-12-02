@@ -1,47 +1,74 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model
+// Assumed Data Model (PR 2 Hardened Schema)
 // ===============================================================
 //
-// Collection: admins/{uid} (+ subcollections)
-//   - role: string ('admin'), createdAt: timestamp (== request.time)
+// Collection: admins/{adminId} (+ subcollections)
+//   - Provisioned out-of-band (Admin SDK / Console). Client create/update/delete denied.
+//   - Fields: role: 'admin', createdAt: timestamp
+//
+// Collection: admin_config/invite
+//   - Admin-only invite/session join code pointer.
+//   - Fields: currentJoinCode: string (16..128), gameSessionId: string (1..128), updatedAt: int (>= 0)
 //
 // Collection: joinCodes/{code}
-//   - code: string, gameSessionId: string, active: bool, createdAt: int
+//   - Fields: code (== docId), gameSessionId: string (1..128), active: bool, createdAt: int (>= 0)
+//
+// Collection: playerRegistrations/{uid}
+//   - Immutable registration receipt created alongside users/{uid} when registrationOpen == true.
+//   - Fields: uid (== uid), gameSessionId: string (1..128), joinCode: string (16..128),
+//     registeredAt: timestamp (== request.time for player create)
 //
 // Collection: game_config/current
-//   - Required: gameSessionId: string (non-empty), sessionStartedAt: int (>= 0),
-//     sessionSchemaVersion: int (>= 2), gameStatus: string, day: int,
-//     missionMode: string, isGameOver: bool, teamARole: string, teamBRole: string,
-//     teamAScore: int, teamBScore: int
-//   - Optional: registrationOpen, currentJoinCode, victoryMode, startTime,
-//     nextRevealTime, lastCaptureTargetId, activeMissionA, activeMissionB,
-//     activeFinalMissionId, isFinalMissionActive, captureWaitMinutes,
-//     postShinkansenWaitMinutes, periodicRevealIntervalMinutes,
-//     periodicRevealDurationMinutes, locationRevealUntil, teamARevealUntil,
-//     teamBRevealUntil, logs (list max 200)
+//   - Required: gameSessionId: string (1..128), sessionStartedAt: int (>= 0),
+//     sessionSchemaVersion: int (>= 2), gameStatus: string, day: int (1..10),
+//     missionMode: string ('SAME'|'DIFFERENT'|'SEPARATE'), isGameOver: bool,
+//     teamARole: 'ONI'|'RUNNER', teamBRole: 'ONI'|'RUNNER' (!= teamARole),
+//     teamAScore: int (>= 0), teamBScore: int (>= 0)
+//   - Optional: registrationOpen, victoryMode, currentArea, currentRegion, announcement,
+//     goalLat, goalLng, isGameEnded, isFinalMissionActive, activeMissionA, activeMissionB,
+//     activeFinalMissionId, startTime, pauseStartTime, finalMissionEndTime, nextRevealTime,
+//     lastCaptureTargetId, lastCaptureEventId, lastLogId, broadcastMessage, broadcastTime,
+//     locationRevealUntil, teamARevealUntil, teamBRevealUntil, shinkansenMaxMinutes,
+//     shinkansenMaxSegments, postShinkansenWaitMinutes, periodicRevealIntervalMinutes,
+//     periodicRevealDurationMinutes, captureWaitMinutes, missionPenaltyRevealMinutes
+//   - Forbidden: currentJoinCode (moved to admin_config/invite), logs (moved to gameLogs)
 //
 // Collection: users/{uid}
-//   - Required: id (== uid), name (string 1..80), role, team ('A'|'B'),
-//     color (string 1..32), score (int), status, gameSessionId,
-//     invincibleCards (int), joinCode (immutable)
-//   - Optional: lastStation, lastCompletionId, protectionZone,
-//     shinkansenStartTime, shinkansenSegmentCount, waitingUntil,
-//     invincibleUntil, penaltyRevealUntil
-//   - Forbidden: latitude, longitude, privateLatitude, privateLongitude,
-//     lastLat, lastLng
+//   - Required: id (== uid), name: string (1..80), role: 'ONI'|'RUNNER',
+//     team: 'A'|'B', color: string (1..32; matches team on create),
+//     score: int (>= 0), status: 'ACTIVE'|'CAPTURED'|'WAITING'|'EMERGENCY'|'RETIRED',
+//     gameSessionId: string (1..128)
+//   - Optional: waitingUntil (int >= 0), invincibleUntil (int >= 0),
+//     penaltyRevealUntil (int >= 0), protectionZone ('NONE'|'GREEN_CAR'|'SAFE_ZONE'),
+//     lastCompletionId (string <= 200), lastLogId (string <= 128)
+//   - Forbidden: joinCode, lastStation, shinkansenStartTime, shinkansenSegmentCount,
+//     invincibleCards, latitude, longitude, privateLatitude, privateLongitude, lastLat, lastLng
+//
+// Collection: teamStates/{team}/players/{uid}  (team in ['A', 'B'])
+//   - Same-team & admin readable only; cross-team reads denied.
+//   - Required: id (== uid), team (== team), gameSessionId: string (1..128),
+//     shinkansenSegmentCount: int (0..100), invincibleCards: int (0..100)
+//   - Optional: lastStation: string (<= 250), shinkansenStartTime: int (>= 0) | null
+//
+// Collection: gameLogs/{logId}
+//   - Immutable append-only session logs.
+//   - Required: id (== logId), gameSessionId: string (1..128), timestamp (== request.time for players),
+//     message: string (1..300), type: 'CAPTURE'|'MISSION'|'SYSTEM'|'EMERGENCY',
+//     actorUid: string (1..128)
 //
 // Collection: privateLocations/{uid}
-//   - Required: gameSessionId, latitude (-90..90), longitude (-180..180),
-//     updatedAt (== request.time)
-//   - Optional: expiresAt (timestamp, request.time < expiresAt <= request.time + 49h)
+//   - Owner-only read/write (admin read denied).
+//   - Required: gameSessionId: string (1..128), latitude (-90..90), longitude (-180..180),
+//     updatedAt (== request.time), expiresAt (timestamp, request.time < expiresAt <= request.time + 49h)
 //
 // Collection: exposedLocations/{uid}
+//   - Readable only during DAY1_ACTIVE / DAY2_ACTIVE with valid revealScope.
 //   - Required: gameSessionId, latitude (-90..90), longitude (-180..180),
-//     capturedAt (== request.time), expiresAt (timestamp > request.time)
-//   - Optional: revealScope ('INDIVIDUAL'|'GLOBAL'|'TEAM_A'|'TEAM_B'|'PENALTY'),
-//     playerId (== uid)
+//     capturedAt (== request.time), expiresAt (timestamp, request.time < expiresAt <= request.time + 61m),
+//     revealScope ('GLOBAL'|'TEAM_A'|'TEAM_B'|'PENALTY')
+//   - Optional: playerId (== uid)
 //
 // Collection: emergencyLocationProjections/{uid}
 //   - Required: playerId (== uid), gameSessionId, latitude, longitude,
@@ -50,12 +77,12 @@ rules_version = '2';
 //     safetyStatus ('EMERGENCY'), projectionKind ('EMERGENCY')
 //
 // Collection: missions/{missionId}
-//   - Admin-managed mission catalog (read by participants/admins, write by admins)
+//   - Admin-managed mission catalog (read by current participants/admins, write by admins).
 //
 // Collection: missionCompletions/{completionId}
 //   - ID: {team}_{gameSessionId}_{missionId}
-//   - Required: gameSessionId, missionId, team, completedBy (== auth.uid),
-//     points (int), isFinalMission (bool), completedAt (== request.time)
+//   - Required: gameSessionId, missionId, team ('A'|'B'), completedBy (== auth.uid for player),
+//     points (int 1..100), isFinalMission (bool), completedAt (== request.time for player)
 //   - Optional: luckyReward (bool)
 //
 // ===============================================================
@@ -70,22 +97,39 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isSignedInUser(uid) {
+      return signedIn() && request.auth.uid == uid;
+    }
+
     function isPasswordUser() {
       return signedIn()
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
 
-    // Bootstrap this document once from the Firebase Console after creating
-    // the administrator Auth account.
     function isAdmin() {
-      return signedIn()
-        && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+      return isPasswordUser()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function getConfig() {
+      return get(/databases/$(database)/documents/game_config/current).data;
+    }
+
+    function getUser(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isSafeDocId(value, maxLen) {
+      return value is string
+        && value.size() > 0
+        && value.size() <= maxLen
+        && !value.matches('.*[/].*');
     }
 
     function validSessionConfigFields(cfg) {
       return cfg.keys().hasAll(['gameSessionId', 'sessionStartedAt', 'sessionSchemaVersion'])
-        && cfg.gameSessionId is string
-        && cfg.gameSessionId.size() > 0
+        && isSafeDocId(cfg.gameSessionId, 128)
         && cfg.sessionStartedAt is int
         && cfg.sessionStartedAt >= 0
         && cfg.sessionSchemaVersion is int
@@ -103,10 +147,7 @@ service cloud.firestore {
       return signedIn()
         && exists(/databases/$(database)/documents/game_config/current)
         && exists(/databases/$(database)/documents/users/$(uid))
-        && isValidParticipantDocWithConfig(
-          get(/databases/$(database)/documents/users/$(uid)).data,
-          get(/databases/$(database)/documents/game_config/current).data
-        );
+        && isValidParticipantDocWithConfig(getUser(uid), getConfig());
     }
 
     function hasNoCoordinates(data) {
@@ -130,7 +171,7 @@ service cloud.firestore {
     }
 
     function expectedPostShinkansenWaitMs(cfg) {
-      return (cfg.keys().hasAny(['postShinkansenWaitMinutes'])
+      return ('postShinkansenWaitMinutes' in cfg
         && cfg.postShinkansenWaitMinutes is int
         && cfg.postShinkansenWaitMinutes >= 1
         && cfg.postShinkansenWaitMinutes <= 180)
@@ -146,7 +187,7 @@ service cloud.firestore {
     }
 
     function expectedCaptureWaitMs(cfg) {
-      return (cfg.keys().hasAny(['captureWaitMinutes'])
+      return ('captureWaitMinutes' in cfg
         && cfg.captureWaitMinutes is int
         && cfg.captureWaitMinutes >= 1
         && cfg.captureWaitMinutes <= 120)
@@ -161,31 +202,104 @@ service cloud.firestore {
         && targetTimeMs <= nowMs + waitMs + 60000;
     }
 
-    // ===============================================================
-    // Domain Validators: joinCodes, system, admins
-    // ===============================================================
-
-    match /joinCodes/{code} {
-      allow get: if isPasswordUser();
-      allow list, create, update, delete: if isAdmin();
+    function isRunnerInActiveSessionWithConfig(userTeam, userSessionId, cfg) {
+      return validSessionConfigFields(cfg)
+        && userSessionId == cfg.gameSessionId
+        && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
+        && (userTeam == 'A' ? cfg.teamARole : cfg.teamBRole) == 'RUNNER';
     }
+
+    // ===============================================================
+    // Domain Validators: admins, admin_config, joinCodes, system
+    // ===============================================================
 
     match /system/admin_bootstrap {
       allow read, write: if false;
     }
 
-    match /admins/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if isAdmin()
-        && request.resource.data.keys().hasOnly(['role', 'createdAt'])
-        && request.resource.data.keys().hasAll(['role', 'createdAt'])
-        && request.resource.data.role == 'admin'
-        && request.resource.data.createdAt == request.time;
-      allow update, delete: if false;
+    match /admins/{adminId} {
+      allow get: if isSignedInUser(adminId) || isAdmin();
+      allow list, create, update, delete: if false;
 
       match /{subCollection=**} {
-        allow read, write: if signedIn() && request.auth.uid == uid && isAdmin();
+        allow read, write: if isSignedInUser(adminId) && isAdmin();
       }
+    }
+
+    function validAdminInviteConfig(data) {
+      return data.keys().hasOnly(['currentJoinCode', 'gameSessionId', 'updatedAt'])
+        && data.keys().hasAll(['currentJoinCode', 'gameSessionId', 'updatedAt'])
+        && validJoinCodeFormat(data.currentJoinCode)
+        && isSafeDocId(data.gameSessionId, 128)
+        && data.updatedAt is int
+        && data.updatedAt >= 0;
+    }
+
+    match /admin_config/{docId} {
+      allow get, list: if docId == 'invite' && isAdmin();
+      allow create, update: if docId == 'invite' && isAdmin() && validAdminInviteConfig(request.resource.data);
+      allow delete: if docId == 'invite' && isAdmin();
+    }
+
+    function validJoinCodeDoc(code, data) {
+      return data.keys().hasOnly(['code', 'gameSessionId', 'active', 'createdAt'])
+        && data.keys().hasAll(['code', 'gameSessionId', 'active', 'createdAt'])
+        && validJoinCodeFormat(code)
+        && data.code == code
+        && isSafeDocId(data.gameSessionId, 128)
+        && data.active is bool
+        && data.createdAt is int
+        && data.createdAt >= 0;
+    }
+
+    match /joinCodes/{code} {
+      allow get: if isPasswordUser();
+      allow list, delete: if isAdmin();
+      allow create, update: if isAdmin() && validJoinCodeDoc(code, request.resource.data);
+    }
+
+    // ===============================================================
+    // Domain Validators: playerRegistrations
+    // ===============================================================
+
+    function validPlayerRegistrationPayload(uid, data, isAdminCreate) {
+      return data.keys().hasOnly(['uid', 'gameSessionId', 'joinCode', 'registeredAt'])
+        && data.keys().hasAll(['uid', 'gameSessionId', 'joinCode', 'registeredAt'])
+        && data.uid == uid
+        && isSafeDocId(data.gameSessionId, 128)
+        && validJoinCodeFormat(data.joinCode)
+        && (isAdminCreate ? data.registeredAt is timestamp : data.registeredAt == request.time);
+    }
+
+    function validPlayerRegistrationConfigCheck(data, cfg) {
+      return validSessionConfigFields(cfg)
+        && 'registrationOpen' in cfg
+        && cfg.registrationOpen == true
+        && cfg.gameStatus in ['PRE_GAME', 'DAY1_ACTIVE', 'DAY1_PAUSED', 'DAY2_PAUSED']
+        && data.gameSessionId == cfg.gameSessionId;
+    }
+
+    function validPlayerRegistrationSessionAndCode(data) {
+      return exists(/databases/$(database)/documents/game_config/current)
+        && validPlayerRegistrationConfigCheck(data, getConfig())
+        && exists(/databases/$(database)/documents/joinCodes/$(data.joinCode))
+        && validJoinCodeMatch(get(/databases/$(database)/documents/joinCodes/$(data.joinCode)).data, data.gameSessionId);
+    }
+
+    function validJoinCodeMatch(jc, sessionId) {
+      return jc.active == true && jc.gameSessionId == sessionId;
+    }
+
+    match /playerRegistrations/{uid} {
+      allow get: if isSignedInUser(uid) || isAdmin();
+      allow list, update: if false;
+      allow create: if isAdmin()
+        ? validPlayerRegistrationPayload(uid, request.resource.data, true)
+        : (isPasswordUser()
+          && request.auth.uid == uid
+          && validPlayerRegistrationPayload(uid, request.resource.data, false)
+          && validPlayerRegistrationSessionAndCode(request.resource.data));
+      allow delete: if isAdmin();
     }
 
     // ===============================================================
@@ -194,9 +308,8 @@ service cloud.firestore {
 
     function validPrivateLocationPayload(data) {
       return data.keys().hasOnly(['gameSessionId', 'latitude', 'longitude', 'updatedAt', 'expiresAt'])
-        && data.keys().hasAll(['gameSessionId', 'latitude', 'longitude', 'updatedAt'])
-        && data.gameSessionId is string
-        && data.gameSessionId.size() > 0
+        && data.keys().hasAll(['gameSessionId', 'latitude', 'longitude', 'updatedAt', 'expiresAt'])
+        && isSafeDocId(data.gameSessionId, 128)
         && data.latitude is number
         && data.latitude >= -90
         && data.latitude <= 90
@@ -204,35 +317,35 @@ service cloud.firestore {
         && data.longitude >= -180
         && data.longitude <= 180
         && data.updatedAt == request.time
-        && (!data.keys().hasAny(['expiresAt'])
-          || (data.expiresAt is timestamp
-            && data.expiresAt > request.time
-            && data.expiresAt <= request.time + duration.value(49, 'h')));
+        && data.expiresAt is timestamp
+        && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(49, 'h');
+    }
+
+    function validPrivateLocationUser(userData, sessionId) {
+      return userData.team in ['A', 'B'] && userData.gameSessionId == sessionId;
     }
 
     function validPrivateLocationSession(uid, sessionId, cfg) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
       return validSessionConfigFields(cfg)
         && sessionId == cfg.gameSessionId
         && (
-          (exists(/databases/$(database)/documents/users/$(uid))
-            && get(/databases/$(database)/documents/users/$(uid)).data.team in ['A', 'B']
-            && get(/databases/$(database)/documents/users/$(uid)).data.gameSessionId == sessionId)
-          || (existsAfter(/databases/$(database)/documents/users/$(uid))
-            && getAfter(/databases/$(database)/documents/users/$(uid)).data.team in ['A', 'B']
-            && getAfter(/databases/$(database)/documents/users/$(uid)).data.gameSessionId == sessionId)
+          (exists(userPath) && validPrivateLocationUser(get(userPath).data, sessionId))
+          || (existsAfter(userPath) && validPrivateLocationUser(getAfter(userPath).data, sessionId))
         );
     }
 
     match /privateLocations/{uid} {
-      allow read: if signedIn() && request.auth.uid == uid;
-      allow create, update: if signedIn()
-        && request.auth.uid == uid
+      allow get: if isSignedInUser(uid);
+      allow list: if false;
+      allow create, update: if isSignedInUser(uid)
         && validPrivateLocationPayload(request.resource.data)
         && exists(/databases/$(database)/documents/game_config/current)
         && validPrivateLocationSession(
           uid,
           request.resource.data.gameSessionId,
-          get(/databases/$(database)/documents/game_config/current).data
+          getConfig()
         );
       allow delete: if isAdmin();
     }
@@ -242,7 +355,7 @@ service cloud.firestore {
     // ===============================================================
 
     function periodicRevealIntervalMs(cfg) {
-      return (cfg.keys().hasAny(['periodicRevealIntervalMinutes'])
+      return ('periodicRevealIntervalMinutes' in cfg
         && cfg.periodicRevealIntervalMinutes is int
         && cfg.periodicRevealIntervalMinutes >= 5
         && cfg.periodicRevealIntervalMinutes <= 120)
@@ -251,7 +364,7 @@ service cloud.firestore {
     }
 
     function periodicRevealDurationMs(cfg, intervalMs) {
-      let raw = (cfg.keys().hasAny(['periodicRevealDurationMinutes'])
+      let raw = ('periodicRevealDurationMinutes' in cfg
         && cfg.periodicRevealDurationMinutes is int
         && cfg.periodicRevealDurationMinutes >= 1
         && cfg.periodicRevealDurationMinutes <= 30)
@@ -269,9 +382,9 @@ service cloud.firestore {
     function activePeriodicRevealEndMs(cfg, nowMs) {
       let intervalMs = periodicRevealIntervalMs(cfg);
       let durationMs = periodicRevealDurationMs(cfg, intervalMs);
-      return (cfg.keys().hasAny(['gameStatus'])
+      return ('gameStatus' in cfg
         && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE']
-        && cfg.keys().hasAny(['startTime'])
+        && 'startTime' in cfg
         && cfg.startTime is int
         && cfg.startTime > 0
         && nowMs >= cfg.startTime + intervalMs)
@@ -287,39 +400,40 @@ service cloud.firestore {
     }
 
     function validExposedLocationScope(data, me, cfg) {
-      return !data.keys().hasAny(['revealScope']) || data.revealScope == 'INDIVIDUAL'
-        ? data.expiresAt <= request.time + duration.value(6, 'm')
-        : data.revealScope == 'GLOBAL'
-          ? ((cfg.keys().hasAny(['locationRevealUntil'])
-              && isActiveDeadline(cfg.locationRevealUntil)
-              && expiresWithinDeadline(data.expiresAt, cfg.locationRevealUntil)
+      return data.revealScope == 'GLOBAL'
+        ? (('locationRevealUntil' in cfg
+            && isActiveDeadline(cfg.locationRevealUntil)
+            && expiresWithinDeadline(data.expiresAt, cfg.locationRevealUntil)
+            && data.expiresAt <= request.time + duration.value(61, 'm'))
+          || validPeriodicGlobalRevealScope(data, cfg))
+        : data.revealScope == 'TEAM_A'
+          ? (me.team == 'A'
+            && 'teamARevealUntil' in cfg
+            && isActiveDeadline(cfg.teamARevealUntil)
+            && expiresWithinDeadline(data.expiresAt, cfg.teamARevealUntil)
+            && data.expiresAt <= request.time + duration.value(61, 'm'))
+          : data.revealScope == 'TEAM_B'
+            ? (me.team == 'B'
+              && 'teamBRevealUntil' in cfg
+              && isActiveDeadline(cfg.teamBRevealUntil)
+              && expiresWithinDeadline(data.expiresAt, cfg.teamBRevealUntil)
               && data.expiresAt <= request.time + duration.value(61, 'm'))
-            || validPeriodicGlobalRevealScope(data, cfg))
-          : data.revealScope == 'TEAM_A'
-            ? (me.team == 'A'
-              && cfg.keys().hasAny(['teamARevealUntil'])
-              && isActiveDeadline(cfg.teamARevealUntil)
-              && expiresWithinDeadline(data.expiresAt, cfg.teamARevealUntil)
-              && data.expiresAt <= request.time + duration.value(61, 'm'))
-            : data.revealScope == 'TEAM_B'
-              ? (me.team == 'B'
-                && cfg.keys().hasAny(['teamBRevealUntil'])
-                && isActiveDeadline(cfg.teamBRevealUntil)
-                && expiresWithinDeadline(data.expiresAt, cfg.teamBRevealUntil)
-                && data.expiresAt <= request.time + duration.value(61, 'm'))
-              : (data.revealScope == 'PENALTY'
-                && me.keys().hasAny(['penaltyRevealUntil'])
-                && isActiveDeadline(me.penaltyRevealUntil)
-                && expiresWithinDeadline(data.expiresAt, me.penaltyRevealUntil)
-                && data.expiresAt <= request.time + duration.value(61, 'm'));
+            : (data.revealScope == 'PENALTY'
+              && 'penaltyRevealUntil' in me
+              && isActiveDeadline(me.penaltyRevealUntil)
+              && expiresWithinDeadline(data.expiresAt, me.penaltyRevealUntil)
+              && data.expiresAt <= request.time + duration.value(61, 'm'));
     }
 
     function validExposedLocationPayload(uid, data) {
-      return data.keys().hasOnly(['gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt', 'revealScope', 'playerId'])
-        && data.keys().hasAll(['gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt'])
-        && (!data.keys().hasAny(['playerId']) || data.playerId == uid)
-        && data.gameSessionId is string
-        && data.gameSessionId.size() > 0
+      return data.keys().hasOnly([
+          'gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt', 'revealScope', 'playerId'
+        ])
+        && data.keys().hasAll([
+          'gameSessionId', 'latitude', 'longitude', 'capturedAt', 'expiresAt', 'revealScope'
+        ])
+        && (!('playerId' in data) || data.playerId == uid)
+        && isSafeDocId(data.gameSessionId, 128)
         && data.latitude is number
         && data.latitude >= -90
         && data.latitude <= 90
@@ -328,8 +442,9 @@ service cloud.firestore {
         && data.longitude <= 180
         && data.capturedAt == request.time
         && data.expiresAt is timestamp
-        && request.time < data.expiresAt
-        && (!data.keys().hasAny(['revealScope']) || data.revealScope in ['INDIVIDUAL', 'GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY']);
+        && data.expiresAt > request.time
+        && data.expiresAt <= request.time + duration.value(61, 'm')
+        && data.revealScope in ['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY'];
     }
 
     function validExposedLocationContext(data, me, cfg) {
@@ -344,46 +459,46 @@ service cloud.firestore {
     }
 
     function validOwnerExposedLocationWrite(uid) {
-      return signedIn()
-        && request.auth.uid == uid
+      return isSignedInUser(uid)
         && !isAdmin()
         && validExposedLocationPayload(uid, request.resource.data)
         && exists(/databases/$(database)/documents/game_config/current)
         && exists(/databases/$(database)/documents/users/$(uid))
         && validExposedLocationContext(
           request.resource.data,
-          get(/databases/$(database)/documents/users/$(uid)).data,
-          get(/databases/$(database)/documents/game_config/current).data
+          getUser(uid),
+          getConfig()
         );
     }
 
     function ownerMayReplaceSnapshot() {
       let oldData = resource.data;
       let newData = request.resource.data;
-      let oldScope = oldData.keys().hasAny(['revealScope']) ? oldData.revealScope : 'INDIVIDUAL';
-      let newScope = newData.keys().hasAny(['revealScope']) ? newData.revealScope : 'INDIVIDUAL';
-      return !oldData.keys().hasAny(['gameSessionId'])
+      return !oldData.keys().hasAll(['gameSessionId', 'revealScope'])
+        || !(oldData.revealScope in ['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY'])
         || !(oldData.expiresAt is timestamp)
         || oldData.expiresAt <= request.time
-        || oldData.gameSessionId != get(/databases/$(database)/documents/game_config/current).data.gameSessionId
-        || (oldScope == 'PENALTY'
-            && newScope == 'PENALTY'
+        || oldData.gameSessionId != getConfig().gameSessionId
+        || (oldData.revealScope == 'PENALTY'
+            && newData.revealScope == 'PENALTY'
             && newData.expiresAt >= oldData.expiresAt - duration.value(1, 's'))
-        || (oldScope in ['GLOBAL', 'TEAM_A', 'TEAM_B']
-            && (newScope == 'PENALTY'
-              || (oldScope in ['TEAM_A', 'TEAM_B'] && newScope == 'GLOBAL')
-              || (newScope == oldScope && newData.expiresAt > oldData.expiresAt + duration.value(5, 's'))))
-        || (oldScope == 'INDIVIDUAL');
+        || (oldData.revealScope in ['GLOBAL', 'TEAM_A', 'TEAM_B']
+            && (newData.revealScope == 'PENALTY'
+              || (oldData.revealScope in ['TEAM_A', 'TEAM_B'] && newData.revealScope == 'GLOBAL')
+              || (newData.revealScope == oldData.revealScope
+                  && newData.expiresAt > oldData.expiresAt + duration.value(5, 's'))));
     }
 
-    function validExposedSnapshotVisible(uid, snap) {
-      return snap.keys().hasAll(['gameSessionId', 'expiresAt'])
+    function validExposedSnapshotVisibleWithConfig(uid, snap, cfg) {
+      return snap.keys().hasAll(['gameSessionId', 'expiresAt', 'revealScope'])
+        && snap.revealScope in ['GLOBAL', 'TEAM_A', 'TEAM_B', 'PENALTY']
         && snap.expiresAt is timestamp
         && snap.expiresAt > request.time
-        && exists(/databases/$(database)/documents/game_config/current)
-        && snap.gameSessionId == get(/databases/$(database)/documents/game_config/current).data.gameSessionId
+        && 'gameStatus' in cfg
+        && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE']
+        && snap.gameSessionId == cfg.gameSessionId
         && exists(/databases/$(database)/documents/users/$(uid))
-        && !(get(/databases/$(database)/documents/users/$(uid)).data.status in ['EMERGENCY', 'RETIRED']);
+        && !(getUser(uid).status in ['EMERGENCY', 'RETIRED']);
     }
 
     match /exposedLocations/{uid} {
@@ -391,13 +506,12 @@ service cloud.firestore {
         || (isCurrentParticipant(request.auth.uid)
           && (request.auth.uid == uid
             || resource == null
-            || validExposedSnapshotVisible(uid, resource.data)));
+            || validExposedSnapshotVisibleWithConfig(uid, resource.data, getConfig())));
       allow list: if isAdmin();
       allow create: if validOwnerExposedLocationWrite(uid);
       allow update: if validOwnerExposedLocationWrite(uid) && ownerMayReplaceSnapshot();
       allow delete: if isAdmin()
-        || (signedIn()
-          && request.auth.uid == uid
+        || (isSignedInUser(uid)
           && ((existsAfter(/databases/$(database)/documents/users/$(uid))
               && getAfter(/databases/$(database)/documents/users/$(uid)).data.status in ['EMERGENCY', 'RETIRED'])
             || (resource != null
@@ -419,8 +533,7 @@ service cloud.firestore {
           'sourceLocationUpdatedAt', 'expiresAt', 'safetyStatus', 'projectionKind'
         ])
         && data.playerId == uid
-        && data.gameSessionId is string
-        && data.gameSessionId.size() > 0
+        && isSafeDocId(data.gameSessionId, 128)
         && data.safetyStatus == 'EMERGENCY'
         && data.projectionKind == 'EMERGENCY'
         && data.latitude is number
@@ -438,39 +551,373 @@ service cloud.firestore {
     }
 
     function validEmergencyProjectionWrite(uid) {
-      return signedIn()
-        && request.auth.uid == uid
+      return isSignedInUser(uid)
         && validEmergencyProjectionPayload(uid, request.resource.data)
         && existsAfter(/databases/$(database)/documents/users/$(uid))
         && getAfter(/databases/$(database)/documents/users/$(uid)).data.status == 'EMERGENCY'
         && isCurrentParticipant(uid)
-        && request.resource.data.gameSessionId == get(/databases/$(database)/documents/game_config/current).data.gameSessionId;
+        && request.resource.data.gameSessionId == getConfig().gameSessionId;
     }
 
     match /emergencyLocationProjections/{uid} {
-      allow get: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow get: if isAdmin() || isSignedInUser(uid);
       allow list: if isAdmin();
       allow create, update: if validEmergencyProjectionWrite(uid);
       allow delete: if isAdmin()
-        || (signedIn()
-          && request.auth.uid == uid
+        || (isSignedInUser(uid)
           && existsAfter(/databases/$(database)/documents/users/$(uid))
           && getAfter(/databases/$(database)/documents/users/$(uid)).data.status != 'EMERGENCY');
+    }
+
+    // ===============================================================
+    // Domain Validators: gameLogs
+    // ===============================================================
+
+    function validGameLogPayload(logId, data, isAdminCreate) {
+      return isSafeDocId(logId, 128)
+        && data.keys().hasOnly(['id', 'gameSessionId', 'timestamp', 'message', 'type', 'actorUid'])
+        && data.keys().hasAll(['id', 'gameSessionId', 'timestamp', 'message', 'type', 'actorUid'])
+        && data.id == logId
+        && isSafeDocId(data.gameSessionId, 128)
+        && data.type in ['CAPTURE', 'MISSION', 'SYSTEM', 'EMERGENCY']
+        && data.message is string
+        && data.message.size() >= 1
+        && data.message.size() <= 300
+        && data.actorUid is string
+        && data.actorUid.size() >= 1
+        && data.actorUid.size() <= 128
+        && (isAdminCreate
+          ? (data.timestamp == request.time || data.timestamp is timestamp || (data.timestamp is int && data.timestamp >= 0))
+          : (data.timestamp == request.time && data.actorUid == request.auth.uid));
+    }
+
+    function validGameLogConfigLink(logId, cfgBefore, cfgAfter) {
+      return 'lastLogId' in cfgAfter
+        && cfgAfter.lastLogId == logId
+        && (!('lastLogId' in cfgBefore) || cfgBefore.lastLogId != logId);
+    }
+
+    function validGameLogUserLink(logId, meBefore, meAfter) {
+      return meAfter.keys().hasAll(['lastLogId', 'protectionZone'])
+        && meAfter.lastLogId == logId
+        && (!('lastLogId' in meBefore) || meBefore.lastLogId != logId)
+        && (!('protectionZone' in meBefore)
+          ? meAfter.protectionZone != 'NONE'
+          : meAfter.protectionZone != meBefore.protectionZone);
+    }
+
+    function validParticipantGameLogLink(logId, data) {
+      let cfgPath = /databases/$(database)/documents/game_config/current;
+      let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let cfgBefore = get(cfgPath).data;
+      let meBefore = get(mePath).data;
+      return signedIn()
+        && exists(cfgPath)
+        && exists(mePath)
+        && cfgBefore.gameSessionId is string
+        && cfgBefore.gameSessionId.size() > 0
+        && data.gameSessionId == cfgBefore.gameSessionId
+        && meBefore.team in ['A', 'B']
+        && meBefore.gameSessionId == cfgBefore.gameSessionId
+        && (
+          (existsAfter(cfgPath) && validGameLogConfigLink(logId, cfgBefore, getAfter(cfgPath).data))
+          || (data.type == 'SYSTEM'
+            && existsAfter(mePath)
+            && validGameLogUserLink(logId, meBefore, getAfter(mePath).data))
+        );
+    }
+
+    match /gameLogs/{logId} {
+      allow get: if isAdmin()
+        || (isCurrentParticipant(request.auth.uid)
+          && (resource == null || resource.data.gameSessionId == getConfig().gameSessionId));
+      allow list: if isAdmin()
+        || (isCurrentParticipant(request.auth.uid)
+          && resource.data.gameSessionId == getConfig().gameSessionId);
+      allow create: if isAdmin()
+        ? validGameLogPayload(logId, request.resource.data, true)
+        : (validGameLogPayload(logId, request.resource.data, false)
+          && validParticipantGameLogLink(logId, request.resource.data));
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    // ===============================================================
+    // Domain Validators: teamStates/{team}/players/{uid}
+    // ===============================================================
+
+    function validTeamStateSchema(team, uid, data) {
+      return team in ['A', 'B']
+        && data.keys().hasOnly([
+          'id', 'team', 'gameSessionId', 'lastStation',
+          'shinkansenStartTime', 'shinkansenSegmentCount', 'invincibleCards'
+        ])
+        && data.keys().hasAll([
+          'id', 'team', 'gameSessionId', 'shinkansenSegmentCount', 'invincibleCards'
+        ])
+        && data.id == uid
+        && data.team == team
+        && isSafeDocId(data.gameSessionId, 128)
+        && data.shinkansenSegmentCount is int
+        && data.shinkansenSegmentCount >= 0
+        && data.shinkansenSegmentCount <= 100
+        && data.invincibleCards is int
+        && data.invincibleCards >= 0
+        && data.invincibleCards <= 100
+        && (!('lastStation' in data)
+          || (data.lastStation is string && data.lastStation.size() <= 250))
+        && (!('shinkansenStartTime' in data)
+          || data.shinkansenStartTime == null
+          || (data.shinkansenStartTime is int && data.shinkansenStartTime >= 0));
+    }
+
+    function validOwnerTeamStateCreate(team, uid) {
+      let data = request.resource.data;
+      let userAfterPath = /databases/$(database)/documents/users/$(uid);
+      return isSignedInUser(uid)
+        && isPasswordUser()
+        && validTeamStateSchema(team, uid, data)
+        && data.invincibleCards == 0
+        && data.shinkansenSegmentCount == 0
+        && (!('lastStation' in data) || data.lastStation == '')
+        && (!('shinkansenStartTime' in data) || data.shinkansenStartTime == null)
+        && exists(/databases/$(database)/documents/game_config/current)
+        && validTeamStateCreateLinks(team, data.gameSessionId, getConfig(), userAfterPath);
+    }
+
+    function validTeamStateCreateLinks(team, sessionId, cfg, userAfterPath) {
+      return validSessionConfigFields(cfg)
+        && sessionId == cfg.gameSessionId
+        && existsAfter(userAfterPath)
+        && getAfter(userAfterPath).data.team == team
+        && getAfter(userAfterPath).data.gameSessionId == sessionId;
+    }
+
+    function validTeamStateShinkansenFields(b, a, diff, nowMs) {
+      return (diff.hasOnly(['shinkansenSegmentCount'])
+          && 'shinkansenStartTime' in b
+          && b.shinkansenStartTime is int
+          && b.shinkansenStartTime > 0
+          && a.shinkansenSegmentCount == b.shinkansenSegmentCount + 1)
+        || (diff.hasOnly(['shinkansenStartTime', 'shinkansenSegmentCount'])
+          && (!diff.hasAny(['shinkansenSegmentCount']) || a.shinkansenSegmentCount == 0)
+          && (
+            ((!('shinkansenStartTime' in b) || b.shinkansenStartTime == 0 || b.shinkansenStartTime == null)
+              && a.shinkansenStartTime is int
+              && a.shinkansenStartTime >= nowMs - 60000
+              && a.shinkansenStartTime <= nowMs + 60000)
+            || ((a.shinkansenStartTime == 0 || a.shinkansenStartTime == null)
+              && 'shinkansenStartTime' in b
+              && b.shinkansenStartTime is int
+              && b.shinkansenStartTime > 0
+              && nowMs <= b.shinkansenStartTime + 60000
+              && b.shinkansenSegmentCount == 0)
+          ));
+    }
+
+    function validTeamStateInvincibleConsume(uid, b, a, me, nowMs) {
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return b.invincibleCards >= 1
+        && a.invincibleCards == b.invincibleCards - 1
+        && (!('invincibleUntil' in me) || !(me.invincibleUntil is int) || me.invincibleUntil <= nowMs)
+        && existsAfter(userPath)
+        && validUserInvincibleBounds(getAfter(userPath).data, nowMs);
+    }
+
+    function validUserInvincibleBounds(userAfter, nowMs) {
+      return 'invincibleUntil' in userAfter
+        && userAfter.invincibleUntil is int
+        && userAfter.invincibleUntil >= nowMs + 1740000
+        && userAfter.invincibleUntil <= nowMs + 1860000;
+    }
+
+    function validTeamStateLuckyRewardCheck(team, uid, me, cfg, userAfter) {
+      let compPath = /databases/$(database)/documents/missionCompletions/$(userAfter.lastCompletionId);
+      return 'lastCompletionId' in userAfter
+        && isSafeDocId(userAfter.lastCompletionId, 200)
+        && (!('lastCompletionId' in me) || userAfter.lastCompletionId != me.lastCompletionId)
+        && !exists(compPath)
+        && existsAfter(compPath)
+        && validLuckyCompletionDoc(team, uid, cfg.gameSessionId, getAfter(compPath).data);
+    }
+
+    function validLuckyCompletionDoc(team, uid, sessionId, comp) {
+      return comp.completedBy == uid
+        && comp.team == team
+        && comp.gameSessionId == sessionId
+        && 'luckyReward' in comp
+        && comp.luckyReward == true;
+    }
+
+    function validTeamStateShinkansenClearWithUser(team, b, me, cfg, userAfter) {
+      return (me.status == 'ACTIVE'
+          && 'shinkansenStartTime' in b
+          && b.shinkansenStartTime is int
+          && b.shinkansenStartTime > 0
+          && isRunnerInActiveSessionWithConfig(team, me.gameSessionId, cfg)
+          && userAfter.status == 'WAITING')
+        || (me.status != 'RETIRED'
+          && userAfter.status in ['EMERGENCY', 'RETIRED']);
+    }
+
+    function validTeamStateOwnerUpdate(team, uid, b, a, diff, me, cfg) {
+      let nowMs = request.time.toMillis();
+      let userPath = /databases/$(database)/documents/users/$(uid);
+      return me.team == team
+        && (
+          diff.hasOnly(['lastStation'])
+            ? (me.status != 'RETIRED'
+              && cfg.gameStatus != 'GAME_OVER'
+              && 'lastStation' in a
+              && a.lastStation is string
+              && a.lastStation.size() <= 250)
+            : (diff.hasOnly(['shinkansenStartTime']) && 'shinkansenStartTime' in a && a.shinkansenStartTime == null
+                && existsAfter(userPath)
+                && validTeamStateShinkansenClearWithUser(team, b, me, cfg, getAfter(userPath).data))
+              ? true
+              : diff.hasAny(['shinkansenStartTime', 'shinkansenSegmentCount'])
+                ? (me.status == 'ACTIVE'
+                  && isRunnerInActiveSessionWithConfig(team, me.gameSessionId, cfg)
+                  && validTeamStateShinkansenFields(b, a, diff, nowMs))
+                : (diff.hasOnly(['invincibleCards'])
+                  && me.status == 'ACTIVE'
+                  && (
+                    (a.invincibleCards == b.invincibleCards - 1
+                      && isRunnerInActiveSessionWithConfig(team, me.gameSessionId, cfg)
+                      && validTeamStateInvincibleConsume(uid, b, a, me, nowMs))
+                    || (a.invincibleCards == b.invincibleCards + 1
+                      && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
+                      && existsAfter(userPath)
+                      && validTeamStateLuckyRewardCheck(team, uid, me, cfg, getAfter(userPath).data))
+                  ))
+        );
+    }
+
+    function validTeamStateCaptureConfig(me, cfg, cfgAfter) {
+      return cfgAfter.teamARole != cfg.teamARole
+        && cfgAfter.teamBRole != cfg.teamBRole
+        && cfgAfter.keys().hasAll(['lastCaptureTargetId', 'lastCaptureEventId'])
+        && isSafeDocId(cfgAfter.lastCaptureTargetId, 128)
+        && isSafeDocId(cfgAfter.lastCaptureEventId, 128)
+        && (!('lastCaptureEventId' in cfg) || cfgAfter.lastCaptureEventId != cfg.lastCaptureEventId)
+        && (me.team == 'A'
+          ? (cfgAfter.teamAScore == cfg.teamAScore + 50 && cfgAfter.teamBScore == cfg.teamBScore)
+          : (cfgAfter.teamBScore == cfg.teamBScore + 50 && cfgAfter.teamAScore == cfg.teamAScore));
+    }
+
+    function validTeamStateCaptureUsers(team, sessionId, targetBefore, targetAfter) {
+      return targetBefore.team == team
+        && targetBefore.gameSessionId == sessionId
+        && !(targetBefore.status in ['EMERGENCY', 'RETIRED'])
+        && targetAfter.status == 'ACTIVE';
+    }
+
+    function validTeamStateCaptureRewardUpdate(team, uid, b, a, diff, me, cfg) {
+      let cfgPath = /databases/$(database)/documents/game_config/current;
+      let targetUserPath = /databases/$(database)/documents/users/$(uid);
+      return diff.hasOnly(['invincibleCards'])
+        && a.invincibleCards == b.invincibleCards + 1
+        && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
+        && !('victoryMode' in cfg && cfg.victoryMode == 'SURVIVAL')
+        && me.team == team
+        && (me.team == 'A' ? cfg.teamARole : cfg.teamBRole) == 'ONI'
+        && me.status == 'ACTIVE'
+        && existsAfter(cfgPath)
+        && validTeamStateCaptureConfig(me, cfg, getAfter(cfgPath).data)
+        && exists(targetUserPath)
+        && existsAfter(targetUserPath)
+        && validTeamStateCaptureUsers(team, cfg.gameSessionId, get(targetUserPath).data, getAfter(targetUserPath).data);
+    }
+
+    function validParticipantTeamStateWithContext(team, uid, b, a, diff, me, cfg) {
+      return isValidParticipantDocWithConfig(me, cfg)
+        && a.gameSessionId == cfg.gameSessionId
+        && (request.auth.uid == uid
+          ? (validTeamStateOwnerUpdate(team, uid, b, a, diff, me, cfg)
+            || validTeamStateCaptureRewardUpdate(team, uid, b, a, diff, me, cfg))
+          : validTeamStateCaptureRewardUpdate(team, uid, b, a, diff, me, cfg));
+    }
+
+    function validParticipantTeamStateUpdate(team, uid) {
+      let b = resource.data;
+      let a = request.resource.data;
+      let diff = a.diff(b).affectedKeys();
+      let cfgPath = /databases/$(database)/documents/game_config/current;
+      let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn()
+        && diff.size() > 0
+        && a.id == b.id
+        && a.team == b.team
+        && a.gameSessionId == b.gameSessionId
+        && validTeamStateSchema(team, uid, a)
+        && exists(cfgPath)
+        && exists(mePath)
+        && validParticipantTeamStateWithContext(team, uid, b, a, diff, get(mePath).data, get(cfgPath).data);
+    }
+
+    match /teamStates/{team}/players/{uid} {
+      allow get: if team in ['A', 'B']
+        && (isAdmin()
+          || (isCurrentParticipant(request.auth.uid)
+            && getUser(request.auth.uid).team == team
+            && (resource == null || resource.data.gameSessionId == getConfig().gameSessionId)));
+      allow list: if team in ['A', 'B']
+        && (isAdmin()
+          || (isCurrentParticipant(request.auth.uid)
+            && getUser(request.auth.uid).team == team
+            && resource.data.gameSessionId == getConfig().gameSessionId));
+      allow create: if team in ['A', 'B']
+        && (isAdmin()
+          ? validTeamStateSchema(team, uid, request.resource.data)
+          : validOwnerTeamStateCreate(team, uid));
+      allow update: if team in ['A', 'B']
+        && (isAdmin()
+          ? validTeamStateSchema(team, uid, request.resource.data)
+          : validParticipantTeamStateUpdate(team, uid));
+      allow delete: if team in ['A', 'B'] && isAdmin();
     }
 
     // ===============================================================
     // Domain Validators: users
     // ===============================================================
 
-    function validPlayerCreateFields(uid, data) {
-      return data.keys().hasOnly([
-          'id', 'name', 'role', 'team', 'color', 'score', 'status',
-          'gameSessionId', 'invincibleCards', 'joinCode', 'lastCompletionId', 'lastStation',
-          'protectionZone', 'shinkansenSegmentCount', 'penaltyRevealUntil'
+    function validUserDocSchema(uid, data) {
+      return hasNoCoordinates(data)
+        && data.keys().hasOnly([
+          'id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId',
+          'waitingUntil', 'invincibleUntil', 'penaltyRevealUntil',
+          'protectionZone', 'lastCompletionId', 'lastLogId'
         ])
         && data.keys().hasAll([
-          'id', 'name', 'role', 'team', 'color', 'score', 'status',
-          'gameSessionId', 'invincibleCards', 'joinCode'
+          'id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId'
+        ])
+        && data.id == uid
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 80
+        && data.role in ['ONI', 'RUNNER']
+        && data.team in ['A', 'B']
+        && data.color is string
+        && data.color.size() > 0
+        && data.color.size() <= 32
+        && data.score is int
+        && data.score >= 0
+        && data.status in ['ACTIVE', 'CAPTURED', 'WAITING', 'EMERGENCY', 'RETIRED']
+        && isSafeDocId(data.gameSessionId, 128)
+        && (!('waitingUntil' in data) || (data.waitingUntil is int && data.waitingUntil >= 0))
+        && (!('invincibleUntil' in data) || (data.invincibleUntil is int && data.invincibleUntil >= 0))
+        && (!('penaltyRevealUntil' in data) || (data.penaltyRevealUntil is int && data.penaltyRevealUntil >= 0))
+        && (!('protectionZone' in data) || data.protectionZone in ['NONE', 'GREEN_CAR', 'SAFE_ZONE'])
+        && (!('lastCompletionId' in data) || (data.lastCompletionId is string && data.lastCompletionId.size() <= 200))
+        && (!('lastLogId' in data) || (data.lastLogId is string && data.lastLogId.size() <= 128));
+    }
+
+    function validPlayerCreateFields(uid, data) {
+      return data.keys().hasOnly([
+          'id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId'
+        ])
+        && data.keys().hasAll([
+          'id', 'name', 'role', 'team', 'color', 'score', 'status', 'gameSessionId'
         ])
         && data.id == uid
         && data.name is string
@@ -478,237 +925,143 @@ service cloud.firestore {
         && data.name.size() <= 80
         && data.role == 'RUNNER'
         && data.team in ['A', 'B']
-        && data.color is string
-        && data.color.size() > 0
-        && data.color.size() <= 32
+        && data.color == (data.team == 'A' ? '#ef4444' : '#3b82f6')
         && data.status == 'ACTIVE'
         && data.score is int
         && data.score == 0
-        && data.invincibleCards is int
-        && data.invincibleCards == 0
-        && data.gameSessionId is string
-        && data.gameSessionId.size() > 0
-        && validJoinCodeFormat(data.joinCode)
-        && (!data.keys().hasAny(['lastStation']) || (data.lastStation is string && data.lastStation.size() <= 250))
-        && (!data.keys().hasAny(['lastCompletionId']) || (data.lastCompletionId is string && data.lastCompletionId.size() <= 200))
-        && (!data.keys().hasAny(['protectionZone']) || data.protectionZone in ['NONE', 'GREEN_CAR', 'SAFE_ZONE'])
-        && (!data.keys().hasAny(['shinkansenSegmentCount']) || (data.shinkansenSegmentCount is int && data.shinkansenSegmentCount >= 0))
-        && (!data.keys().hasAny(['penaltyRevealUntil']) || (data.penaltyRevealUntil is int && data.penaltyRevealUntil >= 0));
+        && isSafeDocId(data.gameSessionId, 128);
     }
 
-    function validPlayerCreateConfigAndCode(data, cfg, jc) {
-      return validSessionConfigFields(cfg)
-        && cfg.gameStatus != 'GAME_OVER'
-        && (cfg.gameStatus == 'PRE_GAME'
-          || (cfg.keys().hasAny(['registrationOpen']) && cfg.registrationOpen == true))
-        && data.gameSessionId == cfg.gameSessionId
-        && jc.active == true
-        && jc.gameSessionId == data.gameSessionId;
+    function validPlayerCreateRegCheck(uid, sessionId, regAfter) {
+      return regAfter.uid == uid && regAfter.gameSessionId == sessionId;
     }
 
     function validPlayerCreate(uid) {
+      let data = request.resource.data;
+      let regPath = /databases/$(database)/documents/playerRegistrations/$(uid);
       return isPasswordUser()
         && request.auth.uid == uid
         && !isAdmin()
-        && validPlayerCreateFields(uid, request.resource.data)
+        && validPlayerCreateFields(uid, data)
         && exists(/databases/$(database)/documents/game_config/current)
-        && exists(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode))
-        && validPlayerCreateConfigAndCode(
-          request.resource.data,
-          get(/databases/$(database)/documents/game_config/current).data,
-          get(/databases/$(database)/documents/joinCodes/$(request.resource.data.joinCode)).data
-        );
+        && validPlayerRegistrationConfigCheck(data, getConfig())
+        && existsAfter(regPath)
+        && validPlayerCreateRegCheck(uid, data.gameSessionId, getAfter(regPath).data);
     }
 
-    function hasMatchingCurrentSession(sessionId) {
-      return exists(/databases/$(database)/documents/game_config/current)
-        && validSessionConfigFields(get(/databases/$(database)/documents/game_config/current).data)
-        && sessionId == get(/databases/$(database)/documents/game_config/current).data.gameSessionId;
-    }
-
-    function isRunnerInActiveSessionWithConfig(userTeam, userSessionId, cfg) {
-      return validSessionConfigFields(cfg)
-        && userSessionId == cfg.gameSessionId
-        && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
-        && (userTeam == 'A' ? cfg.teamARole : cfg.teamBRole) == 'RUNNER';
-    }
-
-    function isRunnerInActiveSession(b) {
-      return exists(/databases/$(database)/documents/game_config/current)
-        && isRunnerInActiveSessionWithConfig(
-          b.team,
-          b.gameSessionId,
-          get(/databases/$(database)/documents/game_config/current).data
-        );
-    }
-
-    function validSelfProfileUpdate(b, a, diff) {
-      return diff.hasOnly(['name', 'lastStation'])
-        && (!diff.hasAny(['name']) || (a.name is string && a.name.size() > 0 && a.name.size() <= 80))
-        && (!diff.hasAny(['lastStation']) || (a.lastStation is string && a.lastStation.size() <= 250))
-        && (diff.size() > 0
-          || (a.name is string && a.name.size() > 0 && a.name.size() <= 80)
-          || (a.keys().hasAny(['lastStation']) && a.lastStation is string && a.lastStation.size() <= 250))
-        && hasMatchingCurrentSession(b.gameSessionId);
-    }
-
-    function validSelfShinkansenFields(b, a, diff, nowMs) {
-      return b.keys().hasAny(['status'])
-        && b.status == 'ACTIVE'
-        && (
-          (diff.hasOnly(['shinkansenSegmentCount'])
-            && b.keys().hasAny(['shinkansenStartTime'])
-            && b.shinkansenStartTime is int
-            && b.shinkansenStartTime > 0
-            && a.shinkansenSegmentCount is int
-            && a.shinkansenSegmentCount >= 0
-            && a.shinkansenSegmentCount == (b.keys().hasAny(['shinkansenSegmentCount']) && b.shinkansenSegmentCount is int ? b.shinkansenSegmentCount : 0) + 1)
-          || (diff.hasOnly(['shinkansenStartTime', 'shinkansenSegmentCount'])
-            && (!diff.hasAny(['shinkansenSegmentCount'])
-              || (a.shinkansenSegmentCount is int && a.shinkansenSegmentCount == 0))
-            && (
-              ((!b.keys().hasAny(['shinkansenStartTime']) || b.shinkansenStartTime == 0 || b.shinkansenStartTime == null)
-                && a.shinkansenStartTime is int
-                && a.shinkansenStartTime >= nowMs - 60000
-                && a.shinkansenStartTime <= nowMs + 60000)
-              || ((a.shinkansenStartTime == 0 || a.shinkansenStartTime == null)
-                && b.keys().hasAny(['shinkansenStartTime'])
-                && b.shinkansenStartTime is int
-                && nowMs <= b.shinkansenStartTime + 60000
-                && (!b.keys().hasAny(['shinkansenSegmentCount']) || b.shinkansenSegmentCount == 0))
-            ))
-        );
-    }
-
-    function validSelfWaitingStartWithConfig(b, a, nowMs, cfg) {
+    function validSelfWaitingStart(uid, b, a, nowMs, cfg) {
+      let tsPath = /databases/$(database)/documents/teamStates/$(b.team)/players/$(uid);
       return isRunnerInActiveSessionWithConfig(b.team, b.gameSessionId, cfg)
-        && validPostShinkansenWaitingBound(cfg, a.waitingUntil, nowMs);
+        && validPostShinkansenWaitingBound(cfg, a.waitingUntil, nowMs)
+        && exists(tsPath)
+        && existsAfter(tsPath)
+        && validTeamStateShinkansenPrePost(get(tsPath).data, getAfter(tsPath).data);
     }
 
-    function validSelfStatusUpdate(b, a, diff, nowMs) {
-      return b.keys().hasAny(['status'])
-        && a.keys().hasAll(['status', 'waitingUntil', 'shinkansenStartTime'])
+    function validTeamStateShinkansenPrePost(tsBefore, tsAfter) {
+      return 'shinkansenStartTime' in tsBefore
+        && tsBefore.shinkansenStartTime is int
+        && tsBefore.shinkansenStartTime > 0
+        && 'shinkansenStartTime' in tsAfter
+        && tsAfter.shinkansenStartTime == null;
+    }
+
+    function validSelfStatusWithConfig(uid, b, a, diff, nowMs, cfg) {
+      return validSessionConfigFields(cfg)
+        && b.gameSessionId == cfg.gameSessionId
         && (
           a.status in ['EMERGENCY', 'RETIRED']
-            ? (diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime', 'invincibleUntil'])
-              && a.keys().hasAny(['invincibleUntil'])
+            ? (diff.hasOnly(['status', 'waitingUntil', 'invincibleUntil'])
+              && 'invincibleUntil' in a
               && b.status != 'RETIRED'
               && a.waitingUntil == 0
-              && (a.shinkansenStartTime == null || a.shinkansenStartTime == 0)
-              && a.invincibleUntil == 0
-              && hasMatchingCurrentSession(b.gameSessionId))
+              && a.invincibleUntil == 0)
             : a.status == 'ACTIVE'
-              ? (diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime'])
+              ? (diff.hasOnly(['status', 'waitingUntil'])
                 && b.status == 'WAITING'
-                && b.keys().hasAny(['waitingUntil'])
-                && b.waitingUntil is int && b.waitingUntil <= nowMs
+                && 'waitingUntil' in b
+                && b.waitingUntil is int
+                && b.waitingUntil <= nowMs
                 && a.waitingUntil == 0
-                && (a.shinkansenStartTime == null || a.shinkansenStartTime == 0)
-                && hasMatchingCurrentSession(b.gameSessionId))
+                && cfg.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION'])
               : (a.status == 'WAITING'
-                && diff.hasOnly(['status', 'waitingUntil', 'shinkansenStartTime'])
+                && diff.hasOnly(['status', 'waitingUntil'])
                 && b.status == 'ACTIVE'
-                && (a.shinkansenStartTime == null || a.shinkansenStartTime == 0)
-                && exists(/databases/$(database)/documents/game_config/current)
-                && validSelfWaitingStartWithConfig(
-                  b, a, nowMs,
-                  get(/databases/$(database)/documents/game_config/current).data
-                ))
+                && validSelfWaitingStart(uid, b, a, nowMs, cfg))
         );
     }
 
-    function validSelfInvincibleUpdate(b, a, diff, nowMs) {
-      return diff.hasOnly(['invincibleCards', 'invincibleUntil'])
-        && b.keys().hasAny(['status'])
+    function validSelfInvincibleCards(tsBefore, tsAfter) {
+      return tsBefore.invincibleCards is int
+        && tsBefore.invincibleCards >= 1
+        && tsAfter.invincibleCards == tsBefore.invincibleCards - 1;
+    }
+
+    function validSelfInvincibleUpdate(uid, b, a, diff, nowMs) {
+      let tsPath = /databases/$(database)/documents/teamStates/$(b.team)/players/$(uid);
+      return diff.hasOnly(['invincibleUntil'])
         && b.status == 'ACTIVE'
-        && (!b.keys().hasAny(['invincibleUntil']) || !(b.invincibleUntil is int) || b.invincibleUntil <= nowMs)
-        && b.keys().hasAny(['invincibleCards'])
-        && b.invincibleCards is int
-        && b.invincibleCards >= 1
-        && a.keys().hasAll(['invincibleCards', 'invincibleUntil'])
-        && a.invincibleCards == b.invincibleCards - 1
+        && (!('invincibleUntil' in b) || !(b.invincibleUntil is int) || b.invincibleUntil <= nowMs)
+        && 'invincibleUntil' in a
         && a.invincibleUntil is int
         && a.invincibleUntil >= nowMs + 1740000
         && a.invincibleUntil <= nowMs + 1860000
-        && isRunnerInActiveSession(b);
+        && exists(/databases/$(database)/documents/game_config/current)
+        && isRunnerInActiveSessionWithConfig(b.team, b.gameSessionId, getConfig())
+        && exists(tsPath)
+        && existsAfter(tsPath)
+        && validSelfInvincibleCards(get(tsPath).data, getAfter(tsPath).data);
     }
 
-    function validMissionRewardCompletion(uid, b, a, comp) {
-      return comp.completedBy == uid
+    function validSelfProtectionZoneLog(uid, sessionId, logDoc) {
+      return logDoc.actorUid == uid
+        && logDoc.gameSessionId == sessionId
+        && logDoc.type == 'SYSTEM';
+    }
+
+    function validSelfProtectionZoneUpdate(uid, b, a, diff) {
+      let logPath = /databases/$(database)/documents/gameLogs/$(a.lastLogId);
+      return diff.hasOnly(['protectionZone', 'lastLogId'])
+        && diff.hasAll(['protectionZone', 'lastLogId'])
+        && b.status == 'ACTIVE'
+        && a.protectionZone in ['NONE', 'GREEN_CAR', 'SAFE_ZONE']
+        && (!('protectionZone' in b) ? a.protectionZone != 'NONE' : a.protectionZone != b.protectionZone)
+        && isSafeDocId(a.lastLogId, 128)
+        && (!('lastLogId' in b) || a.lastLogId != b.lastLogId)
+        && exists(/databases/$(database)/documents/game_config/current)
+        && isRunnerInActiveSessionWithConfig(b.team, b.gameSessionId, getConfig())
+        && !exists(logPath)
+        && existsAfter(logPath)
+        && validSelfProtectionZoneLog(uid, b.gameSessionId, getAfter(logPath).data);
+    }
+
+    function validMissionRewardCompletion(uid, b, a, cfg, comp) {
+      return validSessionConfigFields(cfg)
+        && b.gameSessionId == cfg.gameSessionId
+        && comp.completedBy == uid
         && comp.team == b.team
-        && comp.gameSessionId == b.gameSessionId
-        && a.lastCompletionId == b.team + '_' + b.gameSessionId + '_' + comp.missionId
-        && a.score == b.score + comp.points
+        && comp.gameSessionId == cfg.gameSessionId
+        && a.lastCompletionId == b.team + '_' + cfg.gameSessionId + '_' + comp.missionId
+        && comp.points is int
         && comp.points > 0
         && comp.points <= 100
-        && (a.invincibleCards == b.invincibleCards
-            || (a.invincibleCards == b.invincibleCards + 1
-                && comp.keys().hasAny(['luckyReward'])
-                && comp.luckyReward == true));
+        && a.score == b.score + comp.points;
     }
 
     function validMissionRewardUpdate(uid, b, a, diff) {
-      return diff.hasOnly(['score', 'invincibleCards', 'lastCompletionId'])
-        && a.keys().hasAny(['lastCompletionId'])
-        && a.lastCompletionId is string
-        && a.lastCompletionId.size() > 0
+      let compPath = /databases/$(database)/documents/missionCompletions/$(a.lastCompletionId);
+      return diff.hasOnly(['score', 'lastCompletionId'])
+        && diff.hasAll(['score', 'lastCompletionId'])
+        && isSafeDocId(a.lastCompletionId, 200)
+        && (!('lastCompletionId' in b) || a.lastCompletionId != b.lastCompletionId)
         && a.score is int
         && b.score is int
         && a.score > b.score
         && a.score <= b.score + 100
-        && a.keys().hasAny(['invincibleCards'])
-        && b.keys().hasAny(['invincibleCards'])
-        && (a.invincibleCards == b.invincibleCards || a.invincibleCards == b.invincibleCards + 1)
-        && !exists(/databases/$(database)/documents/missionCompletions/$(a.lastCompletionId))
-        && existsAfter(/databases/$(database)/documents/missionCompletions/$(a.lastCompletionId))
-        && validMissionRewardCompletion(
-          uid, b, a,
-          getAfter(/databases/$(database)/documents/missionCompletions/$(a.lastCompletionId)).data
-        )
-        && hasMatchingCurrentSession(b.gameSessionId);
-    }
-
-    function validSelfUserBranch(uid, b, a, diff) {
-      return diff.hasOnly([
-          'name', 'lastStation', 'protectionZone',
-          'shinkansenStartTime', 'shinkansenSegmentCount',
-          'status', 'waitingUntil', 'invincibleCards', 'invincibleUntil',
-          'score', 'lastCompletionId'
-        ])
-        && (
-          diff.hasAny(['score'])
-            ? validMissionRewardUpdate(uid, b, a, diff)
-            : diff.hasAny(['status'])
-              ? validSelfStatusUpdate(b, a, diff, request.time.toMillis())
-              : diff.hasAny(['invincibleCards', 'invincibleUntil'])
-                ? validSelfInvincibleUpdate(b, a, diff, request.time.toMillis())
-                : diff.hasAny(['shinkansenStartTime', 'shinkansenSegmentCount'])
-                  ? (validSelfShinkansenFields(b, a, diff, request.time.toMillis()) && isRunnerInActiveSession(b))
-                  : diff.hasAny(['protectionZone'])
-                    ? (diff.hasOnly(['protectionZone'])
-                      && b.keys().hasAny(['status'])
-                      && b.status == 'ACTIVE'
-                      && a.protectionZone in ['NONE', 'GREEN_CAR', 'SAFE_ZONE']
-                      && isRunnerInActiveSession(b))
-                    : validSelfProfileUpdate(b, a, diff)
-        );
-    }
-
-    function validSelfUserUpdate(uid) {
-      let b = resource.data;
-      let a = request.resource.data;
-      return signedIn()
-        && request.auth.uid == uid
-        && hasNoCoordinates(a)
-        && a.keys().hasAll(['id', 'team', 'role', 'gameSessionId'])
-        && b.keys().hasAll(['id', 'team', 'role', 'gameSessionId'])
-        && a.id == b.id
-        && a.team == b.team
-        && a.role == b.role
-        && a.gameSessionId == b.gameSessionId
-        && b.team in ['A', 'B']
-        && (!b.keys().hasAny(['joinCode']) || (a.keys().hasAny(['joinCode']) && a.joinCode == b.joinCode))
-        && validSelfUserBranch(uid, b, a, a.diff(b).affectedKeys());
+        && exists(/databases/$(database)/documents/game_config/current)
+        && !exists(compPath)
+        && existsAfter(compPath)
+        && validMissionRewardCompletion(uid, b, a, getConfig(), getAfter(compPath).data);
     }
 
     function validCaptureParticipantState(uid, b, a, nowMs, curConfig, afterConfig, me) {
@@ -719,25 +1072,39 @@ service cloud.firestore {
         && me.gameSessionId == curConfig.gameSessionId
         && (me.team == 'A' ? curConfig.teamARole : curConfig.teamBRole) == 'ONI'
         && me.status == 'ACTIVE'
+        && afterConfig.keys().hasAll(['lastCaptureTargetId', 'lastCaptureEventId'])
+        && isSafeDocId(afterConfig.lastCaptureTargetId, 128)
+        && isSafeDocId(afterConfig.lastCaptureEventId, 128)
+        && (!('lastCaptureEventId' in curConfig) || afterConfig.lastCaptureEventId != curConfig.lastCaptureEventId)
         && (
           a.status == 'CAPTURED'
-            ? (curConfig.keys().hasAny(['victoryMode'])
+            ? ('victoryMode' in curConfig
               && curConfig.victoryMode == 'SURVIVAL'
               && afterConfig.teamARole == curConfig.teamARole
+              && afterConfig.teamBRole == curConfig.teamBRole
               && b.team != me.team
               && afterConfig.lastCaptureTargetId == uid
               && ((me.team == 'A' && afterConfig.teamAScore == curConfig.teamAScore + 50 && afterConfig.teamBScore == curConfig.teamBScore)
                 || (me.team == 'B' && afterConfig.teamBScore == curConfig.teamBScore + 50 && afterConfig.teamAScore == curConfig.teamAScore)))
-            : (!(curConfig.keys().hasAny(['victoryMode']) && curConfig.victoryMode == 'SURVIVAL')
+            : (!('victoryMode' in curConfig && curConfig.victoryMode == 'SURVIVAL')
               && afterConfig.teamARole != curConfig.teamARole
+              && afterConfig.teamBRole != curConfig.teamBRole
               && (a.status == 'WAITING'
                 ? (b.team != me.team && validCaptureWaitingBound(curConfig, a.waitingUntil, nowMs))
                 : (a.status == 'ACTIVE' && b.team == me.team)))
         );
     }
 
-    function validParticipantCaptureDiff(uid, b, a, diff, nowMs) {
-      return (
+    function validParticipantCaptureUpdate(uid, b, a, diff) {
+      let nowMs = request.time.toMillis();
+      let cfgPath = /databases/$(database)/documents/game_config/current;
+      let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return a.score == b.score
+        && b.status != 'EMERGENCY'
+        && b.status != 'RETIRED'
+        && a.status in ['CAPTURED', 'WAITING', 'ACTIVE']
+        && (request.auth.uid != uid || a.status == 'ACTIVE')
+        && (
           (a.status == 'CAPTURED'
             && request.auth.uid != uid
             && b.status == 'ACTIVE'
@@ -745,60 +1112,75 @@ service cloud.firestore {
             && a.keys().hasAll(['waitingUntil', 'invincibleUntil'])
             && a.waitingUntil == 0
             && a.invincibleUntil == 0
-            && (!b.keys().hasAny(['invincibleUntil']) || !(b.invincibleUntil is int) || b.invincibleUntil <= nowMs)
-            && (!b.keys().hasAny(['protectionZone']) || b.protectionZone == 'NONE'))
+            && (!('invincibleUntil' in b) || !(b.invincibleUntil is int) || b.invincibleUntil <= nowMs)
+            && (!('protectionZone' in b) || b.protectionZone == 'NONE'))
           || (a.status == 'WAITING'
             && request.auth.uid != uid
             && diff.hasOnly(['status', 'waitingUntil', 'invincibleUntil'])
             && a.keys().hasAll(['waitingUntil', 'invincibleUntil'])
             && a.invincibleUntil == 0)
           || (a.status == 'ACTIVE'
-            && diff.hasOnly(['status', 'waitingUntil', 'invincibleCards'])
-            && a.keys().hasAll(['waitingUntil', 'invincibleCards'])
-            && a.waitingUntil == 0
-            && a.invincibleCards == (b.keys().hasAny(['invincibleCards']) ? b.invincibleCards : 0) + 1)
+            && diff.hasOnly(['status', 'waitingUntil'])
+            && 'waitingUntil' in a
+            && a.waitingUntil == 0)
         )
-        && exists(/databases/$(database)/documents/game_config/current)
-        && existsAfter(/databases/$(database)/documents/game_config/current)
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && validCaptureParticipantState(
-          uid, b, a, nowMs,
-          get(/databases/$(database)/documents/game_config/current).data,
-          getAfter(/databases/$(database)/documents/game_config/current).data,
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        );
+        && exists(cfgPath)
+        && existsAfter(cfgPath)
+        && exists(mePath)
+        && validCaptureParticipantState(uid, b, a, nowMs, get(cfgPath).data, getAfter(cfgPath).data, get(mePath).data);
     }
 
-    function validParticipantCaptureUpdate(uid) {
+    function validNonAdminUserUpdate(uid) {
       let b = resource.data;
       let a = request.resource.data;
+      let diff = a.diff(b).affectedKeys();
       return signedIn()
-        && hasNoCoordinates(a)
-        && a.keys().hasAll(['id', 'name', 'team', 'role', 'score', 'gameSessionId', 'status'])
-        && b.keys().hasAll(['id', 'name', 'team', 'role', 'score', 'gameSessionId', 'status'])
+        && diff.size() > 0
         && a.id == b.id
         && a.name == b.name
         && a.team == b.team
         && a.role == b.role
-        && a.score == b.score
+        && a.color == b.color
         && a.gameSessionId == b.gameSessionId
-        && b.team in ['A', 'B']
-        && (!b.keys().hasAny(['color']) || (a.keys().hasAny(['color']) && a.color == b.color))
-        && (!b.keys().hasAny(['joinCode']) || (a.keys().hasAny(['joinCode']) && a.joinCode == b.joinCode))
-        && b.status != 'EMERGENCY'
-        && b.status != 'RETIRED'
-        && a.status in ['CAPTURED', 'WAITING', 'ACTIVE']
-        && (request.auth.uid != uid || a.status == 'ACTIVE')
-        && validParticipantCaptureDiff(uid, b, a, a.diff(b).affectedKeys(), request.time.toMillis());
+        && validUserDocSchema(uid, a)
+        && (
+          request.auth.uid != uid
+            ? validParticipantCaptureUpdate(uid, b, a, diff)
+            : (
+              diff.hasAny(['score', 'lastCompletionId'])
+                ? validMissionRewardUpdate(uid, b, a, diff)
+                : diff.hasAny(['protectionZone', 'lastLogId'])
+                  ? validSelfProtectionZoneUpdate(uid, b, a, diff)
+                  : diff.hasOnly(['invincibleUntil'])
+                    ? validSelfInvincibleUpdate(uid, b, a, diff, request.time.toMillis())
+                    : (diff.hasAny(['status', 'waitingUntil', 'invincibleUntil'])
+                      && a.score == b.score
+                      && (
+                        (a.status == 'ACTIVE' && b.status == 'WAITING' && a.waitingUntil == 0 && diff.hasOnly(['status', 'waitingUntil']))
+                          ? (exists(/databases/$(database)/documents/game_config/current)
+                            && (validSelfStatusWithConfig(uid, b, a, diff, request.time.toMillis(), getConfig())
+                              || validParticipantCaptureUpdate(uid, b, a, diff)))
+                          : (exists(/databases/$(database)/documents/game_config/current)
+                            && validSelfStatusWithConfig(uid, b, a, diff, request.time.toMillis(), getConfig()))
+                      ))
+            )
+        );
     }
 
     match /users/{uid} {
-      allow get: if signedIn() && (request.auth.uid == uid || isAdmin() || isCurrentParticipant(request.auth.uid));
-      allow list: if signedIn() && (isAdmin() || isCurrentParticipant(request.auth.uid));
+      allow get: if signedIn()
+        && (isSignedInUser(uid)
+          || isAdmin()
+          || (isCurrentParticipant(request.auth.uid)
+            && (resource == null || resource.data.gameSessionId == getConfig().gameSessionId)));
+      allow list: if signedIn()
+        && (isAdmin()
+          || (isCurrentParticipant(request.auth.uid)
+            && resource.data.gameSessionId == getConfig().gameSessionId));
       allow create: if validPlayerCreate(uid);
-      allow update: if (isAdmin() && hasNoCoordinates(request.resource.data))
-        || validSelfUserUpdate(uid)
-        || validParticipantCaptureUpdate(uid);
+      allow update: if isAdmin()
+        ? validUserDocSchema(uid, request.resource.data)
+        : validNonAdminUserUpdate(uid);
       allow delete: if isAdmin();
     }
 
@@ -806,12 +1188,37 @@ service cloud.firestore {
     // Domain Validators: missions, missionCompletions
     // ===============================================================
 
-    match /missions/{missionId} {
-      allow read: if isAdmin() || isCurrentParticipant(request.auth.uid);
-      allow write: if isAdmin();
+    function validMissionDoc(missionId, data) {
+      return isSafeDocId(missionId, 128)
+        && data.keys().hasOnly([
+          'id', 'area', 'region', 'title', 'description',
+          'points', 'type', 'isFinalMission', 'lat', 'lng', 'assignedTeam'
+        ])
+        && data.keys().hasAll(['id', 'title', 'points'])
+        && data.id == missionId
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 120
+        && data.points is int
+        && data.points >= 1
+        && data.points <= 100
+        && (!('area' in data) || (data.area is string && data.area.size() <= 60))
+        && (!('region' in data) || (data.region is string && data.region.size() <= 60))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('type' in data) || data.type in ['CHECKIN', 'PHOTO'])
+        && (!('isFinalMission' in data) || data.isFinalMission is bool)
+        && (!('assignedTeam' in data) || data.assignedTeam in ['A', 'B'])
+        && (!('lat' in data) || (data.lat is number && data.lat >= -90 && data.lat <= 90))
+        && (!('lng' in data) || (data.lng is number && data.lng >= -180 && data.lng <= 180));
     }
 
-    function validMissionCompletionPayload(completionId, data) {
+    match /missions/{missionId} {
+      allow read: if isAdmin() || isCurrentParticipant(request.auth.uid);
+      allow create, update: if isAdmin() && validMissionDoc(missionId, request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    function validMissionCompletionPayload(completionId, data, isAdminWrite) {
       return data.keys().hasOnly([
           'gameSessionId', 'missionId', 'team', 'completedBy',
           'points', 'luckyReward', 'isFinalMission', 'completedAt'
@@ -820,107 +1227,197 @@ service cloud.firestore {
           'gameSessionId', 'missionId', 'team', 'completedBy',
           'points', 'isFinalMission', 'completedAt'
         ])
-        && data.completedBy == request.auth.uid
-        && data.gameSessionId is string
-        && data.gameSessionId.size() > 0
-        && data.missionId is string
-        && data.missionId.size() > 0
+        && isSafeDocId(data.gameSessionId, 128)
+        && isSafeDocId(data.missionId, 128)
         && data.team in ['A', 'B']
         && data.points is int
+        && data.points > 0
+        && data.points <= 100
         && data.isFinalMission is bool
-        && (!data.keys().hasAny(['luckyReward']) || data.luckyReward is bool)
-        && data.completedAt == request.time
-        && completionId == data.team + '_' + data.gameSessionId + '_' + data.missionId;
+        && (!('luckyReward' in data) || data.luckyReward is bool)
+        && completionId == data.team + '_' + data.gameSessionId + '_' + data.missionId
+        && (isAdminWrite
+          ? (data.completedBy is string && data.completedBy.size() > 0 && data.completedBy.size() <= 128
+            && data.completedAt is timestamp)
+          : (data.completedBy == request.auth.uid && data.completedAt == request.time));
     }
 
-    function validMissionCompletionContext(data, config, user, mission) {
-      return validSessionConfigFields(config)
-        && data.gameSessionId == config.gameSessionId
-        && user.team in ['A', 'B']
-        && user.gameSessionId == config.gameSessionId
-        && data.team == user.team
-        && user.status == 'ACTIVE'
-        && (!mission.keys().hasAny(['isFinalMission']) || mission.isFinalMission == data.isFinalMission)
+    function validMissionCompletionLog(logDoc, sessionId) {
+      return logDoc.type == 'MISSION'
+        && logDoc.actorUid == request.auth.uid
+        && logDoc.gameSessionId == sessionId;
+    }
+
+    function validMissionCompletionContext(completionId, data, cfgBefore, cfgAfter, userBefore, userAfter, mission) {
+      let logPath = /databases/$(database)/documents/gameLogs/$(cfgAfter.lastLogId);
+      return validSessionConfigFields(cfgBefore)
+        && data.gameSessionId == cfgBefore.gameSessionId
+        && userBefore.team in ['A', 'B']
+        && userBefore.gameSessionId == cfgBefore.gameSessionId
+        && data.team == userBefore.team
+        && userBefore.status == 'ACTIVE'
+        && 'lastCompletionId' in userAfter
+        && userAfter.lastCompletionId == completionId
+        && 'points' in mission
+        && mission.points is int
         && data.points == mission.points
-        && config.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
+        && (!('isFinalMission' in mission) || mission.isFinalMission == data.isFinalMission)
+        && (!('assignedTeam' in mission) || mission.assignedTeam == data.team)
+        && (!('type' in mission) || mission.type in ['CHECKIN', 'PHOTO'])
+        && cfgBefore.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
         && (
           data.isFinalMission
-            ? (config.gameStatus == 'FINAL_MISSION'
-              && config.isFinalMissionActive == true
-              && config.keys().hasAny(['activeFinalMissionId'])
-              && config.activeFinalMissionId == data.missionId)
-            : (config.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE']
+            ? (cfgBefore.gameStatus == 'FINAL_MISSION'
+              && cfgBefore.isFinalMissionActive == true
+              && 'activeFinalMissionId' in cfgBefore
+              && cfgBefore.activeFinalMissionId == data.missionId)
+            : (cfgBefore.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE']
               && (data.team == 'A'
-                ? (config.keys().hasAny(['activeMissionA'])
-                  && config.activeMissionA is string
-                  && config.activeMissionA == data.missionId)
-                : (config.keys().hasAny(['activeMissionB'])
-                  && config.activeMissionB is string
-                  && config.activeMissionB == data.missionId)))
-        );
+                ? ('activeMissionA' in cfgBefore && cfgBefore.activeMissionA == data.missionId)
+                : ('activeMissionB' in cfgBefore && cfgBefore.activeMissionB == data.missionId)))
+        )
+        && (data.team == 'A'
+          ? (cfgAfter.teamAScore == cfgBefore.teamAScore + data.points && cfgAfter.teamBScore == cfgBefore.teamBScore)
+          : (cfgAfter.teamBScore == cfgBefore.teamBScore + data.points && cfgAfter.teamAScore == cfgBefore.teamAScore))
+        && 'lastLogId' in cfgAfter
+        && isSafeDocId(cfgAfter.lastLogId, 128)
+        && (!('lastLogId' in cfgBefore) || cfgAfter.lastLogId != cfgBefore.lastLogId)
+        && !exists(logPath)
+        && existsAfter(logPath)
+        && validMissionCompletionLog(getAfter(logPath).data, cfgBefore.gameSessionId);
     }
 
     function validMissionCompletionCreate(completionId) {
-      return signedIn()
-        && validMissionCompletionPayload(completionId, request.resource.data)
-        && exists(/databases/$(database)/documents/game_config/current)
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && exists(/databases/$(database)/documents/missions/$(request.resource.data.missionId))
+      let data = request.resource.data;
+      let cfgPath = /databases/$(database)/documents/game_config/current;
+      let userPath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let missionPath = /databases/$(database)/documents/missions/$(data.missionId);
+      return isPasswordUser()
+        && validMissionCompletionPayload(completionId, data, false)
+        && exists(cfgPath)
+        && existsAfter(cfgPath)
+        && exists(userPath)
+        && existsAfter(userPath)
+        && exists(missionPath)
         && validMissionCompletionContext(
-          request.resource.data,
-          get(/databases/$(database)/documents/game_config/current).data,
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data,
-          get(/databases/$(database)/documents/missions/$(request.resource.data.missionId)).data
+          completionId,
+          data,
+          get(cfgPath).data,
+          getAfter(cfgPath).data,
+          get(userPath).data,
+          getAfter(userPath).data,
+          get(missionPath).data
         );
     }
 
     match /missionCompletions/{completionId} {
-      allow read: if signedIn() && (isAdmin() || isCurrentParticipant(request.auth.uid));
-      allow create: if isAdmin() || validMissionCompletionCreate(completionId);
-      allow update, delete: if isAdmin();
+      allow get: if isAdmin()
+        || (isCurrentParticipant(request.auth.uid)
+          && (resource == null || resource.data.gameSessionId == getConfig().gameSessionId));
+      allow list: if isAdmin()
+        || (isCurrentParticipant(request.auth.uid)
+          && resource.data.gameSessionId == getConfig().gameSessionId);
+      allow create: if isAdmin()
+        ? validMissionCompletionPayload(completionId, request.resource.data, true)
+        : validMissionCompletionCreate(completionId);
+      allow update: if isAdmin() && validMissionCompletionPayload(completionId, request.resource.data, true);
+      allow delete: if isAdmin();
     }
 
     // ===============================================================
-    // Domain Validators: game_config
+    // Domain Validators: game_config/current
     // ===============================================================
 
-    function validLogEntry(entry, allowedType) {
-      let nowMs = request.time.toMillis();
-      return entry is map
-        && entry.keys().hasOnly(['id', 'timestamp', 'message', 'type'])
-        && entry.keys().hasAll(['id', 'timestamp', 'message', 'type'])
-        && entry.id is string
-        && entry.id.size() > 0
-        && entry.id.size() <= 100
-        && entry.timestamp is int
-        && entry.timestamp >= nowMs - 300000
-        && entry.timestamp <= nowMs + 60000
-        && entry.message is string
-        && entry.message.size() > 0
-        && entry.message.size() <= 300
-        && entry.type == allowedType;
+    function validGameConfigData(data) {
+      return data.keys().hasOnly([
+          'gameSessionId', 'sessionStartedAt', 'sessionSchemaVersion',
+          'gameStatus', 'day', 'missionMode', 'isGameOver',
+          'teamARole', 'teamBRole', 'teamAScore', 'teamBScore',
+          'registrationOpen', 'victoryMode', 'currentArea', 'currentRegion',
+          'announcement', 'goalLat', 'goalLng', 'isGameEnded',
+          'isFinalMissionActive', 'activeMissionA', 'activeMissionB',
+          'activeFinalMissionId', 'startTime', 'pauseStartTime',
+          'finalMissionEndTime', 'nextRevealTime',
+          'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId',
+          'broadcastMessage', 'broadcastTime',
+          'locationRevealUntil', 'teamARevealUntil', 'teamBRevealUntil',
+          'shinkansenMaxMinutes', 'shinkansenMaxSegments',
+          'postShinkansenWaitMinutes', 'periodicRevealIntervalMinutes',
+          'periodicRevealDurationMinutes', 'captureWaitMinutes',
+          'missionPenaltyRevealMinutes'
+        ])
+        && data.keys().hasAll([
+          'gameSessionId', 'sessionStartedAt', 'sessionSchemaVersion',
+          'gameStatus', 'day', 'missionMode', 'isGameOver',
+          'teamARole', 'teamBRole', 'teamAScore', 'teamBScore'
+        ])
+        && data.gameSessionId is string && data.gameSessionId.size() > 0 && data.gameSessionId.size() <= 128
+        && data.sessionStartedAt is int && data.sessionStartedAt >= 0
+        && data.sessionSchemaVersion is int && data.sessionSchemaVersion >= 2
+        && data.gameStatus in [
+          'PRE_GAME', 'DAY1_ACTIVE', 'DAY1_PAUSED', 'DAY1_ENDED',
+          'DAY2_ACTIVE', 'DAY2_PAUSED', 'FINAL_MISSION', 'GAME_OVER'
+        ]
+        && data.day is int && data.day >= 1 && data.day <= 10
+        && data.missionMode in ['SAME', 'DIFFERENT', 'SEPARATE']
+        && data.isGameOver is bool
+        && data.teamARole in ['ONI', 'RUNNER']
+        && data.teamBRole in ['ONI', 'RUNNER']
+        && data.teamARole != data.teamBRole
+        && data.teamAScore is int && data.teamAScore >= 0
+        && data.teamBScore is int && data.teamBScore >= 0
+        && (!('registrationOpen' in data) || data.registrationOpen is bool)
+        && (!('victoryMode' in data) || data.victoryMode in ['SURVIVAL', 'SCORE_SWAP'])
+        && (!('currentArea' in data) || (data.currentArea is string && data.currentArea.size() <= 100))
+        && (!('currentRegion' in data) || (data.currentRegion is string && data.currentRegion.size() <= 100))
+        && (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 500))
+        && (!('goalLat' in data) || (data.goalLat is number && data.goalLat >= -90 && data.goalLat <= 90))
+        && (!('goalLng' in data) || (data.goalLng is number && data.goalLng >= -180 && data.goalLng <= 180))
+        && (!('isGameEnded' in data) || data.isGameEnded is bool)
+        && (!('isFinalMissionActive' in data) || data.isFinalMissionActive is bool)
+        && (!('activeMissionA' in data) || data.activeMissionA == null || (data.activeMissionA is string && data.activeMissionA.size() <= 128))
+        && (!('activeMissionB' in data) || data.activeMissionB == null || (data.activeMissionB is string && data.activeMissionB.size() <= 128))
+        && (!('activeFinalMissionId' in data) || data.activeFinalMissionId == null || (data.activeFinalMissionId is string && data.activeFinalMissionId.size() <= 128))
+        && (!('lastCaptureTargetId' in data) || data.lastCaptureTargetId == null || (data.lastCaptureTargetId is string && data.lastCaptureTargetId.size() <= 128))
+        && (!('lastCaptureEventId' in data) || data.lastCaptureEventId == null || (data.lastCaptureEventId is string && data.lastCaptureEventId.size() <= 128))
+        && (!('lastLogId' in data) || data.lastLogId == null || (data.lastLogId is string && data.lastLogId.size() <= 128))
+        && (!('broadcastMessage' in data) || (data.broadcastMessage is string && data.broadcastMessage.size() <= 300))
+        && (!('locationRevealUntil' in data) || data.locationRevealUntil == null || data.locationRevealUntil is timestamp || (data.locationRevealUntil is int && data.locationRevealUntil >= 0))
+        && (!('teamARevealUntil' in data) || data.teamARevealUntil == null || data.teamARevealUntil is timestamp || (data.teamARevealUntil is int && data.teamARevealUntil >= 0))
+        && (!('teamBRevealUntil' in data) || data.teamBRevealUntil == null || data.teamBRevealUntil is timestamp || (data.teamBRevealUntil is int && data.teamBRevealUntil >= 0))
+        && (!('startTime' in data) || (data.startTime is int && data.startTime >= 0))
+        && (!('pauseStartTime' in data) || data.pauseStartTime == null || (data.pauseStartTime is int && data.pauseStartTime >= 0))
+        && (!('finalMissionEndTime' in data) || (data.finalMissionEndTime is int && data.finalMissionEndTime >= 0))
+        && (!('nextRevealTime' in data) || (data.nextRevealTime is int && data.nextRevealTime >= 0))
+        && (!('broadcastTime' in data) || (data.broadcastTime is int && data.broadcastTime >= 0))
+        && (!('shinkansenMaxMinutes' in data) || (data.shinkansenMaxMinutes is int && data.shinkansenMaxMinutes >= 0 && data.shinkansenMaxMinutes <= 600))
+        && (!('shinkansenMaxSegments' in data) || (data.shinkansenMaxSegments is int && data.shinkansenMaxSegments >= 0 && data.shinkansenMaxSegments <= 50))
+        && (!('postShinkansenWaitMinutes' in data) || (data.postShinkansenWaitMinutes is int && data.postShinkansenWaitMinutes >= 1 && data.postShinkansenWaitMinutes <= 180))
+        && (!('periodicRevealIntervalMinutes' in data) || (data.periodicRevealIntervalMinutes is int && data.periodicRevealIntervalMinutes >= 5 && data.periodicRevealIntervalMinutes <= 120))
+        && (!('periodicRevealDurationMinutes' in data) || (data.periodicRevealDurationMinutes is int && data.periodicRevealDurationMinutes >= 1 && data.periodicRevealDurationMinutes <= 30))
+        && (!('captureWaitMinutes' in data) || (data.captureWaitMinutes is int && data.captureWaitMinutes >= 1 && data.captureWaitMinutes <= 120))
+        && (!('missionPenaltyRevealMinutes' in data) || (data.missionPenaltyRevealMinutes is int && data.missionPenaltyRevealMinutes >= 1 && data.missionPenaltyRevealMinutes <= 180));
     }
 
-    function validPrependedLogsWithPrev(prevLogs, newLogs, allowedType) {
-      return newLogs.size() == (prevLogs.size() >= 200 ? 200 : prevLogs.size() + 1)
-        && validLogEntry(newLogs[0], allowedType)
-        && (prevLogs.size() == 0
-          || newLogs[1:newLogs.size()] == prevLogs[0:(newLogs.size() - 1)]);
+    function validGameLogDoc(logDoc, expectedType, sessionId) {
+      return logDoc.type == expectedType
+        && logDoc.actorUid == request.auth.uid
+        && logDoc.gameSessionId == sessionId;
     }
 
-    function validPrependedLogs(currentData, newData, allowedType) {
-      return newData.keys().hasAny(['logs'])
-        && newData.logs is list
-        && newData.logs.size() >= 1
-        && newData.logs.size() <= 200
-        && validPrependedLogsWithPrev(
-          (currentData.keys().hasAny(['logs']) && currentData.logs is list) ? currentData.logs : [],
-          newData.logs,
-          allowedType
-        );
+    function validLinkedGameLog(currentData, newData, expectedType) {
+      let logPath = /databases/$(database)/documents/gameLogs/$(newData.lastLogId);
+      return 'lastLogId' in newData
+        && isSafeDocId(newData.lastLogId, 128)
+        && (!('lastLogId' in currentData) || newData.lastLogId != currentData.lastLogId)
+        && !exists(logPath)
+        && existsAfter(logPath)
+        && validGameLogDoc(getAfter(logPath).data, expectedType, currentData.gameSessionId);
     }
 
     function validLogOnlyMeTransition(currentSessionId, logType, meBefore, meAfter) {
+      let prevInvincible = 'invincibleUntil' in meBefore && meBefore.invincibleUntil is int
+        ? meBefore.invincibleUntil : 0;
       return meBefore.team in ['A', 'B']
         && meBefore.gameSessionId == currentSessionId
         && (
@@ -928,34 +1425,36 @@ service cloud.firestore {
             ? (meBefore.status != meAfter.status && meAfter.status in ['EMERGENCY', 'RETIRED'])
             : (logType == 'SYSTEM'
               && ((meBefore.status != meAfter.status && meAfter.status in ['ACTIVE', 'WAITING'])
-                || (meAfter.invincibleCards < meBefore.invincibleCards)))
+                || ('invincibleUntil' in meAfter
+                  && meAfter.invincibleUntil is int
+                  && meAfter.invincibleUntil > request.time.toMillis()
+                  && meAfter.invincibleUntil > prevInvincible)))
+        );
+    }
+
+    function validLogOnlyWithLogDoc(currentData, logDoc, mePath) {
+      return logDoc.actorUid == request.auth.uid
+        && logDoc.gameSessionId == currentData.gameSessionId
+        && logDoc.type in ['EMERGENCY', 'SYSTEM']
+        && exists(mePath)
+        && existsAfter(mePath)
+        && validLogOnlyMeTransition(
+          currentData.gameSessionId,
+          logDoc.type,
+          get(mePath).data,
+          getAfter(mePath).data
         );
     }
 
     function validLogOnlyConfigUpdate(currentData, newData) {
-      return newData.keys().hasAll(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore'])
-        && newData.teamARole == currentData.teamARole
-        && newData.teamBRole == currentData.teamBRole
-        && newData.teamAScore == currentData.teamAScore
-        && newData.teamBScore == currentData.teamBScore
-        && (!currentData.keys().hasAny(['nextRevealTime'])
-          || (newData.keys().hasAny(['nextRevealTime']) && newData.nextRevealTime == currentData.nextRevealTime))
-        && newData.keys().hasAny(['logs'])
-        && newData.logs is list
-        && newData.logs.size() >= 1
-        && newData.logs.size() <= 200
-        && newData.logs[0] is map
-        && newData.logs[0].keys().hasAny(['type'])
-        && newData.logs[0].type in ['EMERGENCY', 'SYSTEM']
-        && validPrependedLogs(currentData, newData, newData.logs[0].type)
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-        && validLogOnlyMeTransition(
-          currentData.gameSessionId,
-          newData.logs[0].type,
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data,
-          getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
-        );
+      let logPath = /databases/$(database)/documents/gameLogs/$(newData.lastLogId);
+      let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      return 'lastLogId' in newData
+        && isSafeDocId(newData.lastLogId, 128)
+        && (!('lastLogId' in currentData) || newData.lastLogId != currentData.lastLogId)
+        && !exists(logPath)
+        && existsAfter(logPath)
+        && validLogOnlyWithLogDoc(currentData, getAfter(logPath).data, mePath);
     }
 
     function validMissionScoreCompletion(currentData, newData, diff, meBefore, meAfter, comp) {
@@ -969,49 +1468,40 @@ service cloud.firestore {
         && comp.gameSessionId == currentData.gameSessionId
         && comp.points == delta
         && (meAfter.team == 'A'
-          ? (diff.hasOnly(['teamAScore', 'logs']) && newData.teamBScore == currentData.teamBScore)
-          : (diff.hasOnly(['teamBScore', 'logs']) && newData.teamAScore == currentData.teamAScore));
+          ? (diff.hasOnly(['teamAScore', 'lastLogId']) && newData.teamBScore == currentData.teamBScore)
+          : (diff.hasOnly(['teamBScore', 'lastLogId']) && newData.teamAScore == currentData.teamAScore));
     }
 
-    function validMissionScoreCompletionPath(currentData, newData, diff, meBefore, meAfter, compId) {
-      let compPath = /databases/$(database)/documents/missionCompletions/$(compId);
-      return !exists(compPath)
+    function validMissionScoreWithUser(currentData, newData, diff, meBefore, meAfter) {
+      let compPath = /databases/$(database)/documents/missionCompletions/$(meAfter.lastCompletionId);
+      return 'lastCompletionId' in meAfter
+        && isSafeDocId(meAfter.lastCompletionId, 200)
+        && !exists(compPath)
         && existsAfter(compPath)
         && validMissionScoreCompletion(currentData, newData, diff, meBefore, meAfter, getAfter(compPath).data);
     }
 
     function validMissionScoreConfigUpdate(currentData, newData, diff) {
       let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
-      return newData.keys().hasAll(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore'])
-        && newData.teamARole == currentData.teamARole
-        && newData.teamBRole == currentData.teamBRole
-        && (!currentData.keys().hasAny(['nextRevealTime'])
-          || (newData.keys().hasAny(['nextRevealTime']) && newData.nextRevealTime == currentData.nextRevealTime))
-        && (
-          (diff.hasOnly(['teamAScore', 'logs'])
-            && newData.teamAScore is int && currentData.teamAScore is int
-            && newData.teamAScore > currentData.teamAScore && newData.teamAScore <= currentData.teamAScore + 100
-            && newData.teamBScore == currentData.teamBScore)
-          || (diff.hasOnly(['teamBScore', 'logs'])
-            && newData.teamBScore is int && currentData.teamBScore is int
-            && newData.teamBScore > currentData.teamBScore && newData.teamBScore <= currentData.teamBScore + 100
-            && newData.teamAScore == currentData.teamAScore)
+      return (
+          (diff.hasOnly(['teamAScore', 'lastLogId'])
+            && diff.hasAll(['teamAScore', 'lastLogId'])
+            && newData.teamAScore is int
+            && newData.teamAScore > currentData.teamAScore
+            && newData.teamAScore <= currentData.teamAScore + 100)
+          || (diff.hasOnly(['teamBScore', 'lastLogId'])
+            && diff.hasAll(['teamBScore', 'lastLogId'])
+            && newData.teamBScore is int
+            && newData.teamBScore > currentData.teamBScore
+            && newData.teamBScore <= currentData.teamBScore + 100)
         )
-        && (!diff.hasAny(['logs']) || validPrependedLogs(currentData, newData, 'MISSION'))
+        && validLinkedGameLog(currentData, newData, 'MISSION')
         && exists(mePath)
         && existsAfter(mePath)
-        && getAfter(mePath).data.keys().hasAny(['lastCompletionId'])
-        && getAfter(mePath).data.lastCompletionId is string
-        && getAfter(mePath).data.lastCompletionId.size() > 0
-        && validMissionScoreCompletionPath(
-          currentData, newData, diff,
-          get(mePath).data,
-          getAfter(mePath).data,
-          getAfter(mePath).data.lastCompletionId
-        );
+        && validMissionScoreWithUser(currentData, newData, diff, get(mePath).data, getAfter(mePath).data);
     }
 
-    function validCaptureConfigParticipants(currentData, newData, nowMs, isSurvival, me, targetBefore, targetPath) {
+    function validCaptureConfigParticipants(currentData, newData, nowMs, isSurvival, me, targetBefore, targetAfter) {
       return me.team in ['A', 'B']
         && me.gameSessionId == currentData.gameSessionId
         && (me.team == 'A' ? currentData.teamARole : currentData.teamBRole) == 'ONI'
@@ -1020,18 +1510,18 @@ service cloud.firestore {
         && targetBefore.team in ['A', 'B']
         && targetBefore.team != me.team
         && targetBefore.status == 'ACTIVE'
-        && (!targetBefore.keys().hasAny(['invincibleUntil'])
+        && (!('invincibleUntil' in targetBefore)
           || !(targetBefore.invincibleUntil is int)
           || targetBefore.invincibleUntil <= nowMs)
-        && (!targetBefore.keys().hasAny(['protectionZone']) || targetBefore.protectionZone == 'NONE')
+        && (!('protectionZone' in targetBefore) || targetBefore.protectionZone == 'NONE')
         && (isSurvival
-          ? (getAfter(targetPath).data.status == 'CAPTURED'
-            && getAfter(targetPath).data.waitingUntil == 0
+          ? (targetAfter.status == 'CAPTURED'
+            && targetAfter.waitingUntil == 0
             && (me.team == 'A'
               ? (newData.teamAScore == currentData.teamAScore + 50 && newData.teamBScore == currentData.teamBScore)
               : (newData.teamBScore == currentData.teamBScore + 50 && newData.teamAScore == currentData.teamAScore)))
-          : (getAfter(targetPath).data.status == 'WAITING'
-            && validCaptureWaitingBound(currentData, getAfter(targetPath).data.waitingUntil, nowMs)
+          : (targetAfter.status == 'WAITING'
+            && validCaptureWaitingBound(currentData, targetAfter.waitingUntil, nowMs)
             && (me.team == 'A'
               ? (currentData.teamARole == 'ONI'
                 && newData.teamARole == 'RUNNER'
@@ -1045,38 +1535,43 @@ service cloud.firestore {
                 && newData.teamAScore == currentData.teamAScore))));
     }
 
-    function validCaptureConfigWithTarget(currentData, newData, nowMs, isSurvival, me, targetPath) {
-      return exists(targetPath)
-        && existsAfter(targetPath)
-        && validCaptureConfigParticipants(
-          currentData, newData, nowMs, isSurvival, me,
-          get(targetPath).data, targetPath
-        );
-    }
-
     function validCaptureConfigUpdate(currentData, newData, diff) {
       let nowMs = request.time.toMillis();
-      let isSurvival = currentData.keys().hasAny(['victoryMode']) && currentData.victoryMode == 'SURVIVAL';
-      return diff.hasOnly(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore', 'nextRevealTime', 'lastCaptureTargetId', 'logs'])
+      let isSurvival = 'victoryMode' in currentData && currentData.victoryMode == 'SURVIVAL';
+      let mePath = /databases/$(database)/documents/users/$(request.auth.uid);
+      let targetPath = /databases/$(database)/documents/users/$(newData.lastCaptureTargetId);
+      return diff.hasOnly([
+          'teamARole', 'teamBRole', 'teamAScore', 'teamBScore',
+          'nextRevealTime', 'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId'
+        ])
         && currentData.gameStatus in ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']
-        && newData.keys().hasAll(['teamARole', 'teamBRole', 'teamAScore', 'teamBScore', 'lastCaptureTargetId'])
-        && newData.lastCaptureTargetId is string
-        && newData.lastCaptureTargetId.size() > 0
-        && (!currentData.keys().hasAny(['startTime']) || !(currentData.startTime is int) || nowMs >= currentData.startTime + 1800000)
+        && newData.keys().hasAll([
+          'teamARole', 'teamBRole', 'teamAScore', 'teamBScore',
+          'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId'
+        ])
+        && newData.teamARole in ['ONI', 'RUNNER']
+        && newData.teamBRole in ['ONI', 'RUNNER']
+        && newData.teamAScore is int
+        && newData.teamBScore is int
+        && isSafeDocId(newData.lastCaptureTargetId, 128)
+        && isSafeDocId(newData.lastCaptureEventId, 128)
+        && (!('lastCaptureEventId' in currentData) || newData.lastCaptureEventId != currentData.lastCaptureEventId)
+        && (!('startTime' in currentData) || !(currentData.startTime is int) || nowMs >= currentData.startTime + 1800000)
         && (!isSurvival
-          ? (newData.keys().hasAny(['nextRevealTime']) && validCaptureWaitingBound(currentData, newData.nextRevealTime, nowMs))
-          : (!currentData.keys().hasAny(['nextRevealTime'])
-            ? (!newData.keys().hasAny(['nextRevealTime']) || newData.nextRevealTime is int)
-            : (newData.keys().hasAny(['nextRevealTime']) && newData.nextRevealTime == currentData.nextRevealTime)))
+          ? ('nextRevealTime' in newData && validCaptureWaitingBound(currentData, newData.nextRevealTime, nowMs))
+          : (!('nextRevealTime' in currentData)
+            ? (!('nextRevealTime' in newData) || (newData.nextRevealTime is int && newData.nextRevealTime >= 0))
+            : ('nextRevealTime' in newData && newData.nextRevealTime == currentData.nextRevealTime)))
         && (isSurvival
           ? (newData.teamARole == currentData.teamARole && newData.teamBRole == currentData.teamBRole)
           : (newData.teamARole != currentData.teamARole && newData.teamBRole != currentData.teamBRole))
-        && (!diff.hasAny(['logs']) || validPrependedLogs(currentData, newData, 'CAPTURE'))
-        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && validCaptureConfigWithTarget(
+        && validLinkedGameLog(currentData, newData, 'CAPTURE')
+        && exists(mePath)
+        && exists(targetPath)
+        && existsAfter(targetPath)
+        && validCaptureConfigParticipants(
           currentData, newData, nowMs, isSurvival,
-          get(/databases/$(database)/documents/users/$(request.auth.uid)).data,
-          /databases/$(database)/documents/users/$(newData.lastCaptureTargetId)
+          get(mePath).data, get(targetPath).data, getAfter(targetPath).data
         );
     }
 
@@ -1086,35 +1581,35 @@ service cloud.firestore {
       let diff = newData.diff(currentData).affectedKeys();
       return signedIn()
         && configId == 'current'
-        && validSessionConfigFields(currentData)
-        && newData.keys().hasAll([
-          'gameSessionId', 'sessionStartedAt', 'sessionSchemaVersion',
-          'gameStatus', 'day', 'missionMode', 'isGameOver'
-        ])
-        && newData.gameSessionId == currentData.gameSessionId
-        && newData.sessionStartedAt == currentData.sessionStartedAt
-        && newData.sessionSchemaVersion == currentData.sessionSchemaVersion
-        && newData.gameStatus == currentData.gameStatus
-        && newData.day == currentData.day
-        && newData.missionMode == currentData.missionMode
-        && newData.isGameOver == currentData.isGameOver
+        && diff.size() > 0
         && diff.hasOnly([
-          'logs', 'teamARole', 'teamBRole', 'teamAScore',
-          'teamBScore', 'nextRevealTime', 'lastCaptureTargetId'
+          'lastLogId', 'teamARole', 'teamBRole', 'teamAScore',
+          'teamBScore', 'nextRevealTime', 'lastCaptureTargetId', 'lastCaptureEventId'
+        ])
+        && validSessionConfigFields(currentData)
+        && currentData.keys().hasAll([
+          'gameStatus', 'day', 'missionMode', 'isGameOver',
+          'teamARole', 'teamBRole', 'teamAScore', 'teamBScore'
         ])
         && (
-          diff.hasOnly(['logs'])
-            ? (diff.size() == 1 && validLogOnlyConfigUpdate(currentData, newData))
-            : diff.hasAny(['teamARole', 'teamBRole', 'lastCaptureTargetId'])
+          diff.hasOnly(['lastLogId'])
+            ? validLogOnlyConfigUpdate(currentData, newData)
+            : diff.hasAny(['teamARole', 'teamBRole', 'lastCaptureTargetId', 'lastCaptureEventId'])
               ? validCaptureConfigUpdate(currentData, newData, diff)
               : (diff.hasAny(['teamAScore', 'teamBScore']) && validMissionScoreConfigUpdate(currentData, newData, diff))
         );
     }
 
     match /game_config/{configId} {
-      allow read: if isAdmin() || isCurrentParticipant(request.auth.uid);
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin() || validParticipantConfigUpdate(configId);
+      allow get: if configId == 'current'
+        && (isAdmin() || isCurrentParticipant(request.auth.uid));
+      allow list: if isAdmin();
+      allow create: if isAdmin() && configId == 'current' && validGameConfigData(request.resource.data);
+      allow update: if configId == 'current'
+        && (isAdmin()
+          ? validGameConfigData(request.resource.data)
+          : validParticipantConfigUpdate('current'));
+      allow delete: if configId == 'current' && isAdmin();
     }
 
     match /{document=**} {

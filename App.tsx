@@ -51,6 +51,7 @@ import {
   incrementPlayerShinkansenSegment,
   resetPlayerShinkansen,
 } from './src/infrastructure/firebase/playerStore';
+import { mergeUsersWithTeamStates } from './src/infrastructure/firebase/snapshotMappers';
 
 import { firebaseCaptureGateway } from './src/infrastructure/firebase/captureActions';
 import { firebaseMissionCompletionGateway } from './src/infrastructure/firebase/missionActions';
@@ -133,7 +134,7 @@ const App: React.FC = () => {
 const AppContent: React.FC = () => {
   const location = useLocation();
   const isAdminPath = location.pathname === '/admin';
-  const { authUserId, authReady, currentUser, isAuthAdmin, initialLoading, setCurrentUser } = useAuthUser();
+  const { authUserId, authReady, currentUser: rawCurrentUser, isAuthAdmin, initialLoading, setCurrentUser } = useAuthUser();
   const authUserIdRef = useRef(authUserId);
   useEffect(() => {
     authUserIdRef.current = authUserId;
@@ -164,18 +165,19 @@ const AppContent: React.FC = () => {
   const canSubscribeConfig = Boolean(
     authUserId && (
       isAdmin
-      || ((currentUser?.team === 'A' || currentUser?.team === 'B') && Boolean(currentUser?.gameSessionId))
+      || ((rawCurrentUser?.team === 'A' || rawCurrentUser?.team === 'B') && Boolean(rawCurrentUser?.gameSessionId))
     ),
   );
   const canSubscribeParticipants = Boolean(
     authUserId && (
       isAdmin
-      || (currentUser?.team && activeSessionIdForSubs && currentUser.gameSessionId === activeSessionIdForSubs)
+      || (rawCurrentUser?.team && activeSessionIdForSubs && rawCurrentUser.gameSessionId === activeSessionIdForSubs)
     ),
   );
 
   const {
     allUsers,
+    teamStates,
     missions,
     gameConfig,
     privateLocation,
@@ -188,7 +190,17 @@ const AppContent: React.FC = () => {
     canSubscribeParticipants,
     undefined,
     canSubscribeConfig,
+    {
+      isAdmin,
+      viewerTeam: rawCurrentUser?.team,
+      viewerGameSessionId: rawCurrentUser?.gameSessionId,
+    },
   );
+
+  const currentUser = useMemo(() => {
+    if (!rawCurrentUser) return null;
+    return mergeUsersWithTeamStates([rawCurrentUser], teamStates)[0] ?? rawCurrentUser;
+  }, [rawCurrentUser, teamStates]);
 
   useEffect(() => {
     setActiveSessionIdForSubs(gameConfig.gameSessionId);
@@ -293,9 +305,9 @@ const AppContent: React.FC = () => {
     stationName: string,
     options?: { silentToast?: boolean },
   ): Promise<void> => {
-    if (!currentUser) return;
+    if (!currentUser || (currentUser.team !== 'A' && currentUser.team !== 'B')) return;
     try {
-      await updatePlayerLastStation(currentUser.id, stationName);
+      await updatePlayerLastStation(currentUser.id, currentUser.team, stationName);
       if (!options?.silentToast) {
         toast.success(`現在地を「${stationName}」に更新しました`);
       }
@@ -466,19 +478,19 @@ const AppContent: React.FC = () => {
   const handleUpdateProtectionZone = useCallback(async (zone: ProtectionZoneType): Promise<void> => {
     if (!currentUser) return;
     try {
-      await updatePlayerProtectionZone(currentUser.id, zone);
+      await updatePlayerProtectionZone(currentUser.id, zone, gameConfig.gameSessionId);
       const label = zone === 'NONE' ? '通常モード' : zone === 'GREEN_CAR' ? 'グリーン席（特例保護）' : 'セーフゾーン（特例保護）';
       toast.success(`保護エリア宣言: ${label}`);
     } catch (err) {
       console.error('Failed to update protection zone:', err);
       toast.error('保護エリアの更新に失敗しました');
     }
-  }, [currentUser]);
+  }, [currentUser, gameConfig.gameSessionId]);
 
   const handleStartShinkansen = useCallback(async (): Promise<void> => {
-    if (!currentUser) return;
+    if (!currentUser || (currentUser.team !== 'A' && currentUser.team !== 'B')) return;
     try {
-      await startPlayerShinkansen(currentUser.id);
+      await startPlayerShinkansen(currentUser.id, currentUser.team);
       toast.success('新幹線乗車を開始しました。タイマーがスタートしました。');
     } catch (err) {
       console.error('Failed to start shinkansen:', err);
@@ -487,9 +499,9 @@ const AppContent: React.FC = () => {
   }, [currentUser]);
 
   const handleIncrementShinkansenSegment = useCallback(async (): Promise<void> => {
-    if (!currentUser) return;
+    if (!currentUser || (currentUser.team !== 'A' && currentUser.team !== 'B')) return;
     try {
-      await incrementPlayerShinkansenSegment(currentUser.id);
+      await incrementPlayerShinkansenSegment(currentUser.id, currentUser.team);
       toast.info(`新幹線区間数を記録しました（現在: ${(currentUser.shinkansenSegmentCount ?? 0) + 1}区間）`);
     } catch (err) {
       console.error('Failed to increment shinkansen segment:', err);
@@ -498,9 +510,9 @@ const AppContent: React.FC = () => {
   }, [currentUser]);
 
   const handleResetShinkansen = useCallback(async (): Promise<void> => {
-    if (!currentUser) return;
+    if (!currentUser || (currentUser.team !== 'A' && currentUser.team !== 'B')) return;
     try {
-      await resetPlayerShinkansen(currentUser.id);
+      await resetPlayerShinkansen(currentUser.id, currentUser.team);
       toast.info('新幹線乗車記録をリセットしました');
     } catch (err) {
       console.error('Failed to reset shinkansen:', err);
@@ -513,6 +525,7 @@ const AppContent: React.FC = () => {
     status: currentUser?.status,
     waitingUntil: currentUser?.waitingUntil,
     gameSessionId: gameConfig.gameSessionId,
+    gameStatus: gameConfig.gameStatus,
   });
 
   const adminViewerUser = useMemo<User>(
@@ -618,7 +631,7 @@ const AppContent: React.FC = () => {
               winner={winner}
               aScore={aScore}
               bScore={bScore}
-              logs={gameConfig.logs ?? []}
+              gameSessionId={gameConfig.gameSessionId}
               safetyDialogOpen={safetyDialogOpen}
               safetyActionBusy={safetyActionBusy}
               onOpenSafetyDialog={() => setSafetyDialogOpen(true)}

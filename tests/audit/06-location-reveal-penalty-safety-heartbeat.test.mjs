@@ -132,10 +132,25 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     });
     db.seed('users/uA', {
       id: 'uA', name: 'A', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
       penaltyRevealUntil: db.serverNowMs + 1_200_000,
     });
     const uAuth = { uid: 'uA', signInProvider: 'password' };
+
+    // INDIVIDUAL scope is rejected by hardened PR 2 rules:
+    assert.throws(() => {
+      db.commitBatch([{
+        type: 'set',
+        path: 'exposedLocations/uA',
+        data: {
+          playerId: 'uA', gameSessionId: sessionId, latitude: 35.6, longitude: 139.7,
+          capturedAt: FsTimestamp.fromMillis(db.serverNowMs),
+          expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 300_000),
+          revealScope: 'INDIVIDUAL',
+        },
+        merge: false,
+      }], uAuth);
+    }, RulePermissionError);
 
     db.commitBatch([{
       type: 'set',
@@ -144,7 +159,7 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
         playerId: 'uA', gameSessionId: sessionId, latitude: 35.6, longitude: 139.7,
         capturedAt: FsTimestamp.fromMillis(db.serverNowMs),
         expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 300_000),
-        revealScope: 'INDIVIDUAL',
+        revealScope: 'GLOBAL',
       },
       merge: false,
     }], uAuth);
@@ -180,20 +195,26 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     const { db, sessionId } = createActiveParticipantDb();
     db.seed('users/uA', {
       id: 'uA', name: 'A', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/uA', {
+      id: 'uA', team: 'A', gameSessionId: sessionId, invincibleCards: 0,
+      shinkansenStartTime: db.serverNowMs - 60_000, shinkansenSegmentCount: 0,
     });
     db.seed('exposedLocations/uA', {
       playerId: 'uA', gameSessionId: sessionId, latitude: 35.6, longitude: 139.7,
       capturedAt: FsTimestamp.fromMillis(db.serverNowMs),
       expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 300_000),
-      revealScope: 'INDIVIDUAL',
+      revealScope: 'GLOBAL',
     });
     const uAuth = { uid: 'uA', signInProvider: 'password' };
 
     db.commitBatch([
-      { type: 'update', path: 'users/uA', data: { status: 'EMERGENCY', waitingUntil: 0, shinkansenStartTime: null, invincibleUntil: 0 } },
+      { type: 'update', path: 'users/uA', data: { status: 'EMERGENCY', waitingUntil: 0, invincibleUntil: 0 } },
+      { type: 'update', path: 'teamStates/A/players/uA', data: { shinkansenStartTime: null } },
       { type: 'delete', path: 'exposedLocations/uA' },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'sos1', timestamp: db.serverNowMs, message: 'SOS', type: 'EMERGENCY' }] } },
+      { type: 'set', path: 'gameLogs/sos1', data: { id: 'sos1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'SOS', type: 'EMERGENCY', actorUid: 'uA' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'sos1' } },
       {
         type: 'set',
         path: 'emergencyLocationProjections/uA',
@@ -211,7 +232,7 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     assert.equal(db.rawGet('exposedLocations/uA'), null);
     assert.equal(db.rawGet('emergencyLocationProjections/uA').safetyStatus, 'EMERGENCY');
 
-    db.seed('users/uB', { id: 'uB', name: 'B', role: 'ONI', team: 'B', color: '#3b82f6', score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0 });
+    db.seed('users/uB', { id: 'uB', name: 'B', role: 'ONI', team: 'B', color: '#3b82f6', score: 0, status: 'ACTIVE', gameSessionId: sessionId });
     assert.throws(() => db.getDoc('emergencyLocationProjections/uA', { uid: 'uB', signInProvider: 'password' }), RulePermissionError);
 
     assert.throws(() => {
@@ -228,13 +249,14 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     }, RulePermissionError);
 
     db.commitBatch([
-      { type: 'update', path: 'users/uA', data: { status: 'RETIRED', waitingUntil: 0, shinkansenStartTime: null, invincibleUntil: 0 } },
+      { type: 'update', path: 'users/uA', data: { status: 'RETIRED', waitingUntil: 0, invincibleUntil: 0 } },
       { type: 'delete', path: 'emergencyLocationProjections/uA' },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'ret1', timestamp: db.serverNowMs, message: 'Retired', type: 'EMERGENCY' }, ...db.rawGet('game_config/current').logs] } },
+      { type: 'set', path: 'gameLogs/ret1', data: { id: 'ret1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Retired', type: 'EMERGENCY', actorUid: 'uA' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'ret1' } },
     ], uAuth);
     assert.throws(() => {
       db.commitBatch([
-        { type: 'update', path: 'users/uA', data: { status: 'EMERGENCY', waitingUntil: 0, shinkansenStartTime: null, invincibleUntil: 0 } },
+        { type: 'update', path: 'users/uA', data: { status: 'EMERGENCY', waitingUntil: 0, invincibleUntil: 0 } },
       ], uAuth);
     }, RulePermissionError);
   });
@@ -401,11 +423,14 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     const { db, sessionId } = createActiveParticipantDb();
     db.seed('users/uA', {
       id: 'uA', name: 'A', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/uA', {
+      id: 'uA', team: 'A', gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 0,
     });
     assert.doesNotThrow(
-      () => db.commitBatch([{ type: 'update', path: 'users/uA', data: { lastStation: segmentLabel } }], { uid: 'uA', signInProvider: 'password' }),
-      `[AUDIT-BUG] Real Japanese station/transit labels (${Buffer.byteLength(stationLabel, 'utf8')}B station / ${Buffer.byteLength(segmentLabel, 'utf8')}B segment, e.g. ${segmentLabel}) pass JS .length<=100 in playerStore.ts but exceed firestore.rules 100-byte UTF-8 lastStation limit -> PERMISSION_DENIED during auto check-in!`,
+      () => db.commitBatch([{ type: 'update', path: 'teamStates/A/players/uA', data: { lastStation: segmentLabel } }], { uid: 'uA', signInProvider: 'password' }),
+      `[AUDIT-BUG] Real Japanese station/transit labels (${Buffer.byteLength(stationLabel, 'utf8')}B station / ${Buffer.byteLength(segmentLabel, 'utf8')}B segment, e.g. ${segmentLabel}) fail lastStation limit`,
     );
   });
 

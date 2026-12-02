@@ -7,7 +7,6 @@ export type LocationVisibilityMode =
   | 'SELF_PRIVATE'
   | 'TEAM_SNAPSHOT'
   | 'GLOBAL_SNAPSHOT'
-  | 'INDIVIDUAL_SNAPSHOT'
   | 'PENALTY_SNAPSHOT'
   | 'HIDDEN';
 
@@ -22,7 +21,7 @@ export interface LocationVisibilityPlayer {
     latitude: number | null;
     longitude: number | null;
     expiresAt?: number;
-    revealScope?: 'GLOBAL' | 'TEAM_A' | 'TEAM_B' | 'INDIVIDUAL' | 'PENALTY';
+    revealScope?: 'GLOBAL' | 'TEAM_A' | 'TEAM_B' | 'PENALTY';
   };
 }
 
@@ -200,7 +199,7 @@ function visibleRealtime(
 }
 
 function visibleSnapshot(
-  mode: 'TEAM_SNAPSHOT' | 'GLOBAL_SNAPSHOT' | 'INDIVIDUAL_SNAPSHOT' | 'PENALTY_SNAPSHOT',
+  mode: 'TEAM_SNAPSHOT' | 'GLOBAL_SNAPSHOT' | 'PENALTY_SNAPSHOT',
   player: LocationVisibilityPlayer,
   now: number,
   deadline?: number,
@@ -251,7 +250,7 @@ export function resolveLocationVisibility(
   }
 
   if (isActiveUntil(player.penaltyRevealUntil, now)
-    && (player.exposedLocation?.revealScope === 'PENALTY' || player.exposedLocation?.revealScope === 'INDIVIDUAL' || !player.exposedLocation?.revealScope)) {
+    && player.exposedLocation?.revealScope === 'PENALTY') {
     return visibleSnapshot('PENALTY_SNAPSHOT', player, now, player.penaltyRevealUntil);
   }
 
@@ -282,11 +281,6 @@ export function resolveLocationVisibility(
   if (isActiveUntil(effectiveGlobalRevealUntil, now)
     && player.exposedLocation?.revealScope === 'GLOBAL') {
     return visibleSnapshot('GLOBAL_SNAPSHOT', player, now, effectiveGlobalRevealUntil);
-  }
-
-  const scope = player.exposedLocation?.revealScope;
-  if (scope === undefined || scope === 'INDIVIDUAL') {
-    return visibleSnapshot('INDIVIDUAL_SNAPSHOT', player, now);
   }
 
   return { mode: 'HIDDEN' };

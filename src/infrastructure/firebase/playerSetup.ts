@@ -134,11 +134,11 @@ export async function registerPlayerAccount(input: {
       status: 'ACTIVE',
       gameSessionId: activeSessionId,
       invincibleCards: 0,
-      joinCode: normalizedJoinCode,
+      shinkansenSegmentCount: 0,
     };
 
     try {
-      await createPlayerWithPrivateLocation(newUser, input.location, activeSessionId);
+      await createPlayerWithPrivateLocation(newUser, input.location, activeSessionId, normalizedJoinCode);
     } catch (createErr: unknown) {
       const errCode = (createErr as { code?: string })?.code;
       if (errCode === 'permission-denied') {

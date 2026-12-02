@@ -13,7 +13,10 @@ import {
   mapUserDocument,
 } from '../../src/infrastructure/firebase/snapshotMappers.ts';
 import { closeViteSsrServer, renderSsrComponent } from '../helpers/viteSsrLoader.mjs';
-import { createActiveParticipantDb } from './helpers/rulesContractHarness.mjs';
+import {
+  SERVER_TIMESTAMP_SENTINEL,
+  createActiveParticipantDb,
+} from './helpers/rulesContractHarness.mjs';
 
 after(async () => {
   await closeViteSsrServer();
@@ -291,16 +294,22 @@ describe('Audit 07: Snapshot Mappers, Admin Rules/Broadcast/Score Matrix & Exhau
   });
 
   test('Admin operations pass SimulatedFirestore admin permissions and broadcast/rule updates', () => {
-    const { db } = createActiveParticipantDb();
+    const { db, sessionId } = createActiveParticipantDb();
     const adminAuth = { uid: 'admin-1', signInProvider: 'password' };
     db.commitBatch([
+      {
+        type: 'set',
+        path: 'gameLogs/b1',
+        data: { id: 'b1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: '📢 【運営通知】重要なお知らせ', type: 'SYSTEM', actorUid: 'admin-1' },
+        merge: false,
+      },
       {
         type: 'update',
         path: 'game_config/current',
         data: {
           broadcastMessage: '重要なお知らせ',
           broadcastTime: db.serverNowMs,
-          logs: [{ id: 'b1', timestamp: db.serverNowMs, message: '📢 【運営通知】重要なお知らせ', type: 'SYSTEM' }],
+          lastLogId: 'b1',
         },
       },
     ], adminAuth);

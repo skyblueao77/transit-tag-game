@@ -190,14 +190,6 @@ const MapRunnerControls: React.FC<MapRunnerControlsProps> = ({
           >
             <Train size={16} /> 新幹線乗車開始
           </button>
-          <button
-            type="button"
-            onClick={() => { void handleAction(onStartShinkansenWait, true); }}
-            disabled={isProcessing || !isRunnerReady || timeLeft.shinkansenRemaining > 0}
-            className="px-4 py-3 bg-white text-slate-700 rounded-2xl font-bold text-sm shadow-xl border border-slate-200 disabled:bg-slate-50 active:scale-95 transition-all"
-          >
-            待機
-          </button>
         </div>
       )}
     </div>

@@ -59,7 +59,7 @@ import {
 import { DEFAULT_DYNAMIC_RULE_SETTINGS, INITIAL_GAME_CONFIG } from '../../../../constants.ts';
 import type { GameStatus, Role } from '../../../game/types.ts';
 import {
-  appendToConfigLogs,
+  buildGameLogDocument,
   computeResetFingerprint,
   createLogId,
   generateSecureId,
@@ -143,6 +143,7 @@ export const clientGameSessionInitializationGateway: InitializeGameSessionGatewa
 
         const newSessionId = generateSecureId();
         const joinCode = generateJoinCode();
+        const initLogId = createLogId();
 
         const newConfig = {
           ...DEFAULT_DYNAMIC_RULE_SETTINGS,
@@ -154,7 +155,6 @@ export const clientGameSessionInitializationGateway: InitializeGameSessionGatewa
           gameSessionId: newSessionId,
           sessionStartedAt: now,
           sessionSchemaVersion: 2,
-          currentJoinCode: joinCode,
           registrationOpen: true,
           gameStatus: 'PRE_GAME' as GameStatus,
           day: 1,
@@ -174,20 +174,31 @@ export const clientGameSessionInitializationGateway: InitializeGameSessionGatewa
           finalMissionEndTime: 0,
           nextRevealTime: now + DEFAULT_DYNAMIC_RULE_SETTINGS.periodicRevealIntervalMinutes * 60 * 1000,
           lastCaptureTargetId: null,
+          lastCaptureEventId: null,
+          lastLogId: initLogId,
           broadcastMessage: '',
           broadcastTime: 0,
           locationRevealUntil: null,
           teamARevealUntil: null,
           teamBRevealUntil: null,
-          logs: appendToConfigLogs(configData?.logs, {
-            id: createLogId(),
-            now,
-            message: '管理者が新しいゲームセッションを初期化しました',
-            type: 'SYSTEM',
-          }),
         };
 
         transaction.set(configRef, newConfig, { merge: true });
+        transaction.set(doc(db, 'admin_config', 'invite'), {
+          currentJoinCode: joinCode,
+          gameSessionId: newSessionId,
+          updatedAt: now,
+        });
+        transaction.set(
+          doc(db, 'gameLogs', initLogId),
+          buildGameLogDocument({
+            id: initLogId,
+            gameSessionId: newSessionId,
+            message: '管理者が新しいゲームセッションを初期化しました',
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         for (const jcRef of staleJoinCodeRefs) {
           transaction.update(jcRef, { active: false });
@@ -243,27 +254,34 @@ export const clientAdminPhaseGateway: AdminPhaseGateway = {
 
       const receiptRef = doc(db, 'admins', uid, 'phaseTransitionRequests', input.requestId);
       const logId = createLogId();
-      let participantIds: string[] = [];
+      let participantTargets: Array<{ id: string; team: 'A' | 'B' }> = [];
       if (input.action === 'RESUME' && input.expectedSessionId) {
         const participantSnap = await getDocs(
           query(collection(db, 'users'), where('gameSessionId', '==', input.expectedSessionId)),
         );
-        participantIds = participantSnap.docs
+        participantTargets = participantSnap.docs
           .filter(d => d.data().team === 'A' || d.data().team === 'B')
-          .map(d => d.id);
-        if (participantIds.length > 495) {
+          .map(d => ({ id: d.id, team: d.data().team as 'A' | 'B' }));
+        if (participantTargets.length > 245) {
           return { ok: false, reason: 'PERSISTENCE_ERROR' };
         }
       }
 
       return await runTransaction(db, async transaction => {
         const configRef = doc(db, 'game_config', 'current');
-        const [receiptSnap, configSnap, ...participantSnaps] = await Promise.all([
+        const [receiptSnap, configSnap, participantSnaps, teamStateSnaps] = await Promise.all([
           transaction.get(receiptRef),
           transaction.get(configRef),
-          ...(input.action === 'RESUME'
-            ? participantIds.map(id => transaction.get(doc(db, 'users', id)))
-            : []),
+          Promise.all(
+            input.action === 'RESUME'
+              ? participantTargets.map(p => transaction.get(doc(db, 'users', p.id)))
+              : [],
+          ),
+          Promise.all(
+            input.action === 'RESUME'
+              ? participantTargets.map(p => transaction.get(doc(db, 'teamStates', p.team, 'players', p.id)))
+              : [],
+          ),
         ]);
 
         if (receiptSnap.exists()) {
@@ -310,27 +328,46 @@ export const clientAdminPhaseGateway: AdminPhaseGateway = {
           return { ok: false, reason: 'TRANSITION_NOT_ALLOWED' };
         }
 
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `管理者がフェーズ「${input.action}」を実行しました (${transition.oldPhase} → ${transition.newPhase})`,
-          type: 'SYSTEM',
-        });
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `管理者がフェーズ「${input.action}」を実行しました (${transition.oldPhase} → ${transition.newPhase})`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         transaction.update(configRef, {
           ...transition.updates,
-          logs,
+          lastLogId: logId,
         });
 
         if (input.action === 'RESUME') {
-          for (const pSnap of participantSnaps) {
-            if (!pSnap.exists()) continue;
+          participantSnaps.forEach((pSnap, idx) => {
+            if (!pSnap.exists()) return;
             const pData = pSnap.data();
-            const timerUpdates = resolvePlayerPauseResumeExtensions(pData, configData.pauseStartTime, now);
-            if (timerUpdates) {
-              transaction.update(doc(db, 'users', pSnap.id), timerUpdates);
+            const tsSnap = teamStateSnaps[idx];
+            const tsData = tsSnap?.exists() ? tsSnap.data() : undefined;
+            const timerUpdates = resolvePlayerPauseResumeExtensions(
+              { ...pData, shinkansenStartTime: tsData?.shinkansenStartTime },
+              configData.pauseStartTime,
+              now,
+            );
+            if (!timerUpdates) return;
+
+            const { shinkansenStartTime, ...userTimerUpdates } = timerUpdates;
+            if (Object.keys(userTimerUpdates).length > 0) {
+              transaction.update(doc(db, 'users', pSnap.id), userTimerUpdates);
             }
-          }
+            const target = participantTargets[idx];
+            if (shinkansenStartTime !== undefined && tsSnap?.exists() && target) {
+              transaction.update(doc(db, 'teamStates', target.team, 'players', pSnap.id), {
+                shinkansenStartTime,
+              });
+            }
+          });
         }
 
         const result: TransitionGamePhaseResult = {
@@ -381,7 +418,10 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
       const participantIds = participantsSnap.docs
         .filter(d => d.data().team === 'A' || d.data().team === 'B')
         .map(d => d.id);
-      if (participantIds.length > 495) {
+      const participantTargets = participantsSnap.docs
+        .filter(d => d.data().team === 'A' || d.data().team === 'B')
+        .map(d => ({ id: d.id, team: d.data().team as 'A' | 'B' }));
+      if (participantIds.length > 495 || participantTargets.length > 245) {
         return { ok: false, reason: 'ROSTER_TOO_LARGE' };
       }
 
@@ -389,10 +429,11 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
 
       return await runTransaction(db, async transaction => {
         const configRef = doc(db, 'game_config', 'current');
-        const [receiptSnap, configSnap, ...userSnaps] = await Promise.all([
+        const [receiptSnap, configSnap, userSnaps, teamStateSnaps] = await Promise.all([
           transaction.get(receiptRef),
           transaction.get(configRef),
-          ...participantIds.map(id => transaction.get(doc(db, 'users', id))),
+          Promise.all(participantTargets.map(p => transaction.get(doc(db, 'users', p.id)))),
+          Promise.all(participantTargets.map(p => transaction.get(doc(db, 'teamStates', p.team, 'players', p.id)))),
         ]);
 
         if (receiptSnap.exists()) {
@@ -445,27 +486,49 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
           return { ok: false, reason };
         }
 
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `管理者が攻守を強制交代しました (Team ${roleSwap.newOniTeam} が新ONI)`,
-          type: 'SYSTEM',
+        const teamByPlayerId = new Map<string, 'A' | 'B'>();
+        const existingTeamStates = new Set<string>();
+        userSnaps.forEach((snap, idx) => {
+          if (!snap.exists()) return;
+          const data = snap.data();
+          if (data.team === 'A' || data.team === 'B') {
+            teamByPlayerId.set(snap.id, data.team);
+          }
+          if (teamStateSnaps[idx]?.exists()) {
+            existingTeamStates.add(snap.id);
+          }
         });
+
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `管理者が攻守を強制交代しました (Team ${roleSwap.newOniTeam} が新ONI)`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         transaction.update(configRef, {
           teamARole: roleSwap.teamRoles.teamARole,
           teamBRole: roleSwap.teamRoles.teamBRole,
           nextRevealTime: roleSwap.nextRevealTime,
-          logs,
+          lastLogId: logId,
         });
 
         for (const change of roleSwap.playerChanges) {
           transaction.update(doc(db, 'users', change.playerId), {
             status: change.status,
             waitingUntil: change.waitingUntil,
-            shinkansenStartTime: null,
             ...(change.invincibleUntil !== undefined ? { invincibleUntil: change.invincibleUntil } : {}),
           });
+          const team = teamByPlayerId.get(change.playerId);
+          if (team && existingTeamStates.has(change.playerId)) {
+            transaction.update(doc(db, 'teamStates', team, 'players', change.playerId), {
+              shinkansenStartTime: null,
+            });
+          }
         }
 
         const result: SwapTeamRolesResult = {
@@ -516,22 +579,34 @@ export const clientAdminGameStateGateway: AdminGameStateGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
-        const now = getServerNowMs();
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `管理者が ${userData.name ?? input.targetId} をゲームに強制復帰させました`,
-          type: 'SYSTEM',
-        });
+        const teamStateRef = (userData.team === 'A' || userData.team === 'B')
+          ? doc(db, 'teamStates', userData.team, 'players', input.targetId)
+          : null;
+        const teamStateSnap = teamStateRef ? await transaction.get(teamStateRef) : null;
+
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `管理者が ${userData.name ?? input.targetId} をゲームに強制復帰させました`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         transaction.update(userRef, {
           status: 'ACTIVE',
           waitingUntil: 0,
-          shinkansenStartTime: null,
           invincibleUntil: 0,
         });
+        if (teamStateRef && teamStateSnap?.exists()) {
+          transaction.update(teamStateRef, {
+            shinkansenStartTime: null,
+          });
+        }
         transaction.update(configRef, {
-          logs,
+          lastLogId: logId,
           ...(configData.lastCaptureTargetId === input.targetId ? { lastCaptureTargetId: null } : {}),
         });
 
@@ -733,8 +808,8 @@ export const clientAdminGameResetGateway: AdminGameResetGateway = {
         return { ok: false, reason: 'INVALID_CONFIG' };
       }
 
-      // 1 config + N users + private + exposed + projections + activeJoinCodes deactivate + 1 new joinCode + conf update + receipt set
-      const coreWrites = 1 + usersSnap.docs.length + privateLocationIds.length + exposedSnap.docs.length + projSnap.docs.length + activeJoinCodesSnap.docs.length + 1 + 2;
+      // 1 config + 1 invite + 1 log + N users + N teamStates + private + exposed + projections + activeJoinCodes deactivate + 1 new joinCode + conf update + receipt set
+      const coreWrites = 3 + usersSnap.docs.length * 2 + privateLocationIds.length + exposedSnap.docs.length + projSnap.docs.length + activeJoinCodesSnap.docs.length + 1 + 2;
       if (coreWrites > RESET_MAX_ESTIMATED_WRITES) {
         return { ok: false, reason: 'RESET_TOO_LARGE' };
       }
@@ -747,22 +822,14 @@ export const clientAdminGameResetGateway: AdminGameResetGateway = {
       const mainBatchCompletions = overflowCount > 0 ? completionsSnap.docs.slice(overflowCount) : completionsSnap.docs;
 
       const batch = writeBatch(db);
+      const resetLogId = createLogId();
 
       const {
         clearRevealDeadlines: _clearRevealDeadlines,
-        preserveLogCount,
+        preserveLogCount: _preserveLogCount,
+        currentJoinCode: _currentJoinCode,
         ...futureConfigFields
       } = futureConfigPlan;
-
-      const preservedLogs = appendToConfigLogs(
-        (Array.isArray(configData.logs) ? configData.logs : []).slice(0, preserveLogCount),
-        {
-          id: createLogId(),
-          now,
-          message: '管理者がゲームをリセットし、新しいセッションを開始しました',
-          type: 'SYSTEM',
-        },
-      );
 
       // 1. game_config を初期状態にリセット（エリア情報等は維持）
       batch.set(configRef, {
@@ -776,11 +843,29 @@ export const clientAdminGameResetGateway: AdminGameResetGateway = {
         goalLat: typeof configData.goalLat === 'number' ? configData.goalLat : INITIAL_GAME_CONFIG.goalLat,
         goalLng: typeof configData.goalLng === 'number' ? configData.goalLng : INITIAL_GAME_CONFIG.goalLng,
         lastCaptureTargetId: null,
+        lastCaptureEventId: null,
+        lastLogId: resetLogId,
         locationRevealUntil: null,
         teamARevealUntil: null,
         teamBRevealUntil: null,
-        logs: preservedLogs,
       }, { merge: true });
+
+      batch.set(doc(db, 'admin_config', 'invite'), {
+        currentJoinCode: newJoinCode,
+        gameSessionId: newSessionId,
+        updatedAt: now,
+      });
+
+      batch.set(
+        doc(db, 'gameLogs', resetLogId),
+        buildGameLogDocument({
+          id: resetLogId,
+          gameSessionId: newSessionId,
+          message: '管理者がゲームをリセットし、新しいセッションを開始しました',
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
 
       // 旧招待コードを無効化し、新セッション用の招待コードを発行する
       for (const jcDoc of activeJoinCodesSnap.docs) {
@@ -794,17 +879,32 @@ export const clientAdminGameResetGateway: AdminGameResetGateway = {
       });
 
       // 2. プレイヤーを初期状態にリセット
+      const {
+        invincibleCards: _invincibleCards,
+        shinkansenStartTime: _shinkansenStartTime,
+        ...userResetFields
+      } = playerResetPatch;
       for (const d of usersSnap.docs) {
         const team = d.data().team;
         batch.update(doc(db, 'users', d.id), {
-          ...playerResetPatch,
+          ...userResetFields,
           role: team === 'B' ? 'ONI' : 'RUNNER',
-          shinkansenSegmentCount: 0,
           protectionZone: 'NONE',
           penaltyRevealUntil: 0,
-          lastStation: '',
           lastCompletionId: '',
+          lastLogId: resetLogId,
         });
+        if (team === 'A' || team === 'B') {
+          batch.set(doc(db, 'teamStates', team, 'players', d.id), {
+            id: d.id,
+            team,
+            gameSessionId: newSessionId,
+            lastStation: '',
+            shinkansenStartTime: null,
+            shinkansenSegmentCount: 0,
+            invincibleCards: 0,
+          });
+        }
       }
 
       // 3. プライベート位置情報、公開位置スナップショット、緊急プロジェクション、ミッション履歴を削除
@@ -899,16 +999,26 @@ export async function rotateAdminJoinCode(expectedSessionId: string): Promise<Ro
       if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
       const now = getServerNowMs();
-      const logs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: '管理者が新しい参加招待コードを発行し、旧招待コードを無効化しました',
-        type: 'SYSTEM',
+
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: sessionValidation.gameSessionId,
+          message: '管理者が新しい参加招待コードを発行し、旧招待コードを無効化しました',
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
+
+      transaction.set(doc(db, 'admin_config', 'invite'), {
+        currentJoinCode: newJoinCode,
+        gameSessionId: sessionValidation.gameSessionId,
+        updatedAt: now,
       });
 
       transaction.update(configRef, {
-        currentJoinCode: newJoinCode,
-        logs,
+        lastLogId: logId,
       });
 
       for (const jcDoc of activeJoinCodesSnap.docs) {
@@ -949,17 +1059,20 @@ export async function setAdminRegistrationOpen(
       const sessionValidation = validateExpectedSession(configData, expectedSessionId);
       if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
-      const now = getServerNowMs();
-      const logs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: open ? '管理者が新規参加登録を再開しました' : '管理者が新規参加登録を停止しました',
-        type: 'SYSTEM',
-      });
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: sessionValidation.gameSessionId,
+          message: open ? '管理者が新規参加登録を再開しました' : '管理者が新規参加登録を停止しました',
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
 
       transaction.update(configRef, {
         registrationOpen: open,
-        logs,
+        lastLogId: logId,
       });
 
       return { ok: true, registrationOpen: open };
