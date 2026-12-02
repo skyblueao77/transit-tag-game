@@ -67,6 +67,7 @@ const MissionEditModal: React.FC<MissionEditModalProps> = ({ initialMission, onS
               value={title}
               onChange={e => setTitle(e.target.value)}
               placeholder="例: 新宿駅の東口で写真を撮れ"
+              maxLength={120}
               className="w-full p-2.5 bg-slate-50 border rounded-xl text-base sm:text-xs font-bold"
               required
             />
@@ -82,6 +83,7 @@ const MissionEditModal: React.FC<MissionEditModalProps> = ({ initialMission, onS
               onChange={e => setDescription(e.target.value)}
               placeholder="達成条件や撮影ルールなどを記載"
               rows={3}
+              maxLength={500}
               className="w-full p-2.5 bg-slate-50 border rounded-xl text-base sm:text-xs font-medium"
               required
             />
@@ -133,6 +135,7 @@ const MissionEditModal: React.FC<MissionEditModalProps> = ({ initialMission, onS
               value={area}
               onChange={e => setArea(e.target.value)}
               placeholder="ALL / 山手線 など"
+              maxLength={60}
               className="w-full p-2.5 bg-slate-50 border rounded-xl text-base sm:text-xs font-bold"
             />
           </div>

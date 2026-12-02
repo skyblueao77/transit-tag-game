@@ -8,12 +8,26 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { Mission } from '../../../types';
+import { isValidMissionDocumentId } from '../../game/adminMission';
 import { db } from './firebaseClient';
 import { appendToConfigLogs, assertAdmin, createLogId } from './gateways/shared';
 import { getServerNowMs } from './serverClock';
 
+function sanitizeMissionShortField(value: unknown, fallback: string): string {
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== 'string') {
+    throw new Error('INVALID_MISSION_FIELD');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return fallback;
+  if (trimmed.length > 60) {
+    throw new Error('INVALID_MISSION_FIELD');
+  }
+  return trimmed;
+}
+
 function buildMissionDocumentPayload(mission: Mission): { id: string; data: Record<string, unknown> } {
-  if (!mission || typeof mission.id !== 'string' || mission.id.trim().length === 0) {
+  if (!mission || !isValidMissionDocumentId(mission.id)) {
     throw new Error('INVALID_MISSION_ID');
   }
   const id = mission.id.trim();
@@ -31,8 +45,8 @@ function buildMissionDocumentPayload(mission: Mission): { id: string; data: Reco
 
   const data: Record<string, unknown> = {
     id,
-    area: mission.area || 'ALL',
-    region: mission.region || 'ALL',
+    area: sanitizeMissionShortField(mission.area, 'ALL'),
+    region: sanitizeMissionShortField(mission.region, 'ALL'),
     title,
     description,
     points: Math.max(1, Math.min(100, Math.round(mission.points))),

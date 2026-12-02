@@ -1,10 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 const PINNED_COMMIT_SHA = '3eec2ed2f83275350e9e41045015b6e95dda3a4b';
 const TARBALL_URL = `https://api.github.com/repos/Seo-4d696b75/station_database/tarball/${PINNED_COMMIT_SHA}`;
-const TMP_DIR = '/tmp/station_db';
 const OUTPUT_FILE = path.resolve('public/data/stations.json');
 
 function parseCsv(csvText) {
@@ -14,7 +14,7 @@ function parseCsv(csvText) {
   for (let i = 1; i < lines.length; i++) {
     const parts = lines[i].split(',');
     if (parts.length >= header.length) {
-      const obj = {};
+      const obj = Object.create(null);
       for (let h = 0; h < header.length; h++) {
         obj[header[h]] = parts[h];
       }
@@ -33,13 +33,22 @@ const LOOP_LINE_CODES = new Set([
 
 async function main() {
   console.log(`Downloading and extracting station_database tarball (${PINNED_COMMIT_SHA})...`);
-  fs.rmSync(TMP_DIR, { recursive: true, force: true });
-  fs.mkdirSync(TMP_DIR, { recursive: true });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'station-db-'));
+  try {
+    const response = await fetch(TARBALL_URL, {
+      headers: { 'User-Agent': 'transit-tag-game-build-station-data' },
+    });
+    if (!response.ok) {
+      throw new Error(`Failed to download tarball: ${response.status} ${response.statusText}`);
+    }
+    const tarPath = path.join(tmpDir, 'station_db.tar.gz');
+    const extractDir = path.join(tmpDir, 'src');
+    fs.mkdirSync(extractDir, { recursive: true });
+    fs.writeFileSync(tarPath, Buffer.from(await response.arrayBuffer()));
+    execFileSync('tar', ['-xzf', tarPath, '--strip-components=1', '-C', extractDir], { stdio: 'inherit' });
 
-  execSync(`curl -sL "${TARBALL_URL}" | tar -xzf - --strip-components=1 -C "${TMP_DIR}"`, { stdio: 'inherit' });
-
-  const stationCsvPath = path.join(TMP_DIR, 'src/station.csv');
-  const lineDir = path.join(TMP_DIR, 'src/line');
+    const stationCsvPath = path.join(extractDir, 'src/station.csv');
+    const lineDir = path.join(extractDir, 'src/line');
 
   console.log('Reading line files...');
   // stationCode -> Set of lineNames
@@ -132,13 +141,13 @@ async function main() {
 
   console.log(`Generated ${stations.length} stations with verified lines & connections (pruned ${prunedConnections} dangling links).`);
 
-  fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
-  fs.writeFileSync(OUTPUT_FILE, JSON.stringify(stations));
-  const stats = fs.statSync(OUTPUT_FILE);
-  console.log(`Output written to ${OUTPUT_FILE} (${(stats.size / 1024).toFixed(1)} KB)`);
-
-  // Cleanup
-  fs.rmSync(TMP_DIR, { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(OUTPUT_FILE), { recursive: true });
+    fs.writeFileSync(OUTPUT_FILE, JSON.stringify(stations));
+    const stats = fs.statSync(OUTPUT_FILE);
+    console.log(`Output written to ${OUTPUT_FILE} (${(stats.size / 1024).toFixed(1)} KB)`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 main().catch(err => {

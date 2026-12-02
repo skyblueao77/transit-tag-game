@@ -15,8 +15,33 @@ permissions:
   contents: read
 
 jobs:
+  validate-tag:
+    name: Validate Release Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      target_ref: ${{ steps.resolve.outputs.target_ref }}
+    steps:
+      - name: Resolve and validate release tag
+        id: resolve
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TARGET_TAG="${REF_NAME}"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            TARGET_TAG="${INPUT_TAG}"
+          fi
+          if ! [[ "${TARGET_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid release tag format: ${TARGET_TAG}" >&2
+            exit 1
+          fi
+          echo "target_ref=refs/tags/${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+
   verify:
     name: Verify Release Candidate
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -25,6 +50,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate-tag.outputs.target_ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -76,7 +102,7 @@ jobs:
             echo "Error: Debug token env or secret key reference found in production bundle!"
             exit 1
           fi
-          if grep -rn "FIREBASE_APPCHECK_DEBUG_TOKEN" dist/assets/index-*.js; then
+          if find dist/assets -name '*.js' ! -name 'vendor-firebase-*.js' -exec grep -n "FIREBASE_APPCHECK_DEBUG_TOKEN" {} +; then
             echo "Error: App Check debug token initialization found in app bundle!"
             exit 1
           fi
@@ -89,6 +115,7 @@ jobs:
 
   mobile-e2e:
     name: Mobile E2E (Pixel 7 & iPhone SE)
+    needs: [validate-tag]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -97,6 +124,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate-tag.outputs.target_ref }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -132,7 +160,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [verify, mobile-e2e]
+    needs: [validate-tag, verify, mobile-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -141,6 +169,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.validate-tag.outputs.target_ref }}
           fetch-depth: 0
           persist-credentials: false
 

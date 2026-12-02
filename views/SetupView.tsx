@@ -39,11 +39,28 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
   const DEFAULT_LAT = 35.6812;
   const DEFAULT_LNG = 139.7671;
 
-  // HashRouter クエリ (?join=...) 変化時にも追従
+  // HashRouter クエリ (?join=...) 変化時にも追従し、取得後はURL履歴から招待コードを除去する
   useEffect(() => {
     const fromHash = searchParams.get('join')?.trim();
     if (fromHash && !joinCode) {
       setJoinCode(fromHash);
+    }
+    if (typeof window !== 'undefined') {
+      const hasSearchJoin = new URLSearchParams(window.location.search).has('join');
+      const hasHashJoin = Boolean(fromHash);
+      if (hasSearchJoin || hasHashJoin) {
+        const cleanSearch = new URLSearchParams(window.location.search);
+        cleanSearch.delete('join');
+        const nextSearch = cleanSearch.toString();
+        const rawHash = window.location.hash || '#/';
+        const [hashPath, hashQuery = ''] = rawHash.split('?');
+        const cleanHashParams = new URLSearchParams(hashQuery);
+        cleanHashParams.delete('join');
+        const nextHashQuery = cleanHashParams.toString();
+        const nextHash = nextHashQuery ? `${hashPath}?${nextHashQuery}` : hashPath;
+        const nextUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${nextHash}`;
+        window.history.replaceState(null, '', nextUrl);
+      }
     }
   }, [searchParams, joinCode]);
 
@@ -75,7 +92,10 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
       return 'このユーザーIDは既に登録されています。「再開ログイン」タブからログインするか、別のIDを入力してください。';
     }
     if (code === 'auth/weak-password') {
-      return 'パスワードは6文字以上で入力してください。';
+      return 'パスワードは8文字以上で入力してください。';
+    }
+    if (code === 'auth/invalid-email') {
+      return 'ユーザーIDの形式が正しくありません。半角英数字・記号を確認してください。';
     }
     if (code === 'auth/invalid-credential' || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
       return 'ログインに失敗しました。ユーザーIDとパスワードをご確認ください。';
@@ -94,8 +114,8 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
       toast.error('ニックネームが長すぎます（日本語約26文字／80バイト以内で入力してください）。');
       return;
     }
-    if (password.length < 6) {
-      toast.error('パスワードは6文字以上で入力してください。');
+    if (password.length < 8) {
+      toast.error('パスワードは8文字以上で入力してください。');
       return;
     }
 
@@ -283,7 +303,7 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
             {/* パスワード */}
             <div className="mb-4">
               <label htmlFor="reg-password" className="block text-[10px] font-black text-slate-400 uppercase tracking-widest mb-1.5 ml-1">
-                パスワード（6文字以上）
+                パスワード（8文字以上）
               </label>
               <div className="relative">
                 <input
@@ -293,8 +313,8 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
                   onChange={e => setPassword(e.target.value)}
                   autoComplete="new-password"
                   className="w-full px-4 py-3 bg-slate-50 rounded-xl border border-slate-200 focus:border-blue-500 focus:bg-white outline-none font-bold text-base sm:text-sm transition-all"
-                  placeholder="6文字以上のパスワード"
-                  minLength={6}
+                  placeholder="8文字以上のパスワード"
+                  minLength={8}
                   maxLength={50}
                   required
                   disabled={isSubmitting}
