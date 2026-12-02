@@ -58,3 +58,18 @@
 - **Hosting / 入力防御**: `firebase.json` にて HSTS・CSP に加え `Cross-Origin-Opener-Policy: same-origin`・`Cross-Origin-Resource-Policy: same-origin`・`X-Permitted-Cross-Domain-Policies: none` を強制し、管理画面のミッション JSON インポートには 512KB 上限検証を適用しています。
 - **ルール・統合・E2E 検証**: `.github/workflows/ci.yml` にて Firestore セキュリティルールテスト（`npm run test:rules`）、エミュレータ結合テスト（`npm run test:integration`）、およびモバイル E2E テスト（`npm run test:e2e:mobile`）を継続実行しています。
 
+## Firestore データ境界と Spark プラン制約（PR 2 セキュリティ設計）
+
+### コレクション境界分離
+- **`admins/{uid}`**: クライアントからの `create` / `update` / `delete` は全面禁止（Admin SDK / Firebase Console で事前作成し、`role: 'admin'` かつ `password` 認証ユーザーのみ管理者とみなします）。
+- **`admin_config/invite`**: 現在の招待コード `currentJoinCode` は管理者専用ドキュメントに隔離されており、一般参加者は読み取りできません。
+- **`playerRegistrations/{uid}`**: 新規登録時の招待コード消費・参加受付チェック（`PRE_GAME` を含む全受付可能フェーズで `registrationOpen == true` を必須化）を不変レコードとして記録し、`users/{uid}` 作成と原子的に検証します。
+- **`teamStates/{team}/players/{uid}`**: 最寄駅 (`lastStation`)・新幹線乗車記録 (`shinkansenStartTime`, `shinkansenSegmentCount`)・無敵カード残数 (`invincibleCards`) は同一チーム参加者と管理者のみ読み取り可能で、他チームからの参照を遮断しています。
+- **`gameLogs/{logId}`**: 従来の `game_config/current.logs` 配列追記を廃止し、変更不可の監査ログコレクションとして分離しています。参加者による作成は状態遷移（`users/{uid}.lastLogId` または `game_config/current.lastLogId`）との原子的リンクを必須化しています。
+
+### Spark プランにおけるクライアント実行制約と運用対策
+Cloud Functions（Blaze プラン）を使用しない Spark 構成では、以下の処理がクライアント主導となる制約を前提にルールと運用で緩和しています：
+1. **ミッション達成時 20% 無敵カード抽選 (`luckyReward`)**: `Math.random()` による抽選自体はクライアント実行となりますが、付与上限はルール上 1 回の新規ミッション達成につき `+1` 枚までに制限され、`game_config/current` のスコア加算および `gameLogs` 記録と原子的に検証されます。
+2. **捕獲近接判定・GPS 座標提出**: 鬼・逃走者の近接距離判定および位置更新はクライアント端末の測位値に依存するため、本番運用時は **Firebase App Check 強制** による非公式クライアント遮断および運営ダッシュボードのログ監視・ペナルティ公開 (`penaltyRevealUntil`) で抑止します。
+3. **オフライン時・待機復帰のタイマー実行**: クライアントのオフライン期間中はスナップショット露出や `WAITING -> ACTIVE` 自動復帰が停止するため、運営ダッシュボードからの強制公開・強制復帰操作で補完します。
+

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { resumeWaiting } from '../application';
+import { isGameActive, type GameStatus } from '../game';
 import { getServerNowMs } from '../infrastructure/firebase/serverClock';
 import { firebaseWaitingGateway } from '../infrastructure/firebase/waitingActions';
 
@@ -8,6 +9,7 @@ interface UseWaitingAutoResumeParams {
   status: string | undefined;
   waitingUntil: number | undefined;
   gameSessionId: string | undefined;
+  gameStatus: GameStatus | undefined;
 }
 
 const MAX_AUTO_RESUME_ATTEMPTS = 12;
@@ -21,9 +23,12 @@ export default function useWaitingAutoResume({
   status,
   waitingUntil,
   gameSessionId,
+  gameStatus,
 }: UseWaitingAutoResumeParams): void {
   useEffect(() => {
-    if (!isOnline || status !== 'WAITING' || !waitingUntil) return;
+    if (!isOnline || status !== 'WAITING' || !waitingUntil || !gameStatus || !isGameActive(gameStatus)) {
+      return;
+    }
 
     let cancelled = false;
     let inFlight = false;
@@ -78,5 +83,5 @@ export default function useWaitingAutoResume({
         window.removeEventListener('online', handleResumeEvent);
       }
     };
-  }, [isOnline, status, waitingUntil, gameSessionId]);
+  }, [isOnline, status, waitingUntil, gameSessionId, gameStatus]);
 }

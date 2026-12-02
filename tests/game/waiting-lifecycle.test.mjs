@@ -25,9 +25,9 @@ function input(overrides = {}) {
 }
 
 describe('Waiting lifecycle Core', () => {
-  test('starts manual Waiting for an active Runner in every allowed phase', () => {
+  test('starts manual Waiting for an active Runner riding Shinkansen in every allowed phase', () => {
     for (const phase of ['DAY1_ACTIVE', 'DAY2_ACTIVE', 'FINAL_MISSION']) {
-      const result = startManualWaiting(input({ phase }));
+      const result = startManualWaiting(input({ phase, shinkansenStartTime: now - 60_000 }));
       assert.deepEqual(result, {
         allowed: true,
         changed: true,
@@ -40,7 +40,7 @@ describe('Waiting lifecycle Core', () => {
     }
   });
 
-  test('rejects ONI, non-ACTIVE, disallowed phase, and malformed Waiting state', () => {
+  test('rejects ONI, non-ACTIVE, disallowed phase, non-Shinkansen, and malformed Waiting state', () => {
     assert.deepEqual(startManualWaiting(input({ role: 'ONI' })), { allowed: false, reason: 'WRONG_ROLE' });
     assert.deepEqual(startManualWaiting(input({ status: 'WAITING' })), { allowed: false, reason: 'INVALID_STATUS' });
     assert.deepEqual(startManualWaiting(input({ status: 'EMERGENCY' })), { allowed: false, reason: 'INVALID_STATUS' });
@@ -48,6 +48,8 @@ describe('Waiting lifecycle Core', () => {
     assert.deepEqual(startManualWaiting(input({ phase: 'UNKNOWN' })), { allowed: false, reason: 'INVALID_PHASE' });
     assert.deepEqual(startManualWaiting(input({ waitingUntil: now + 1 })), { allowed: false, reason: 'INVALID_WAITING_STATE' });
     assert.deepEqual(startManualWaiting(input({ shinkansenStartTime: 'later' })), { allowed: false, reason: 'INVALID_WAITING_STATE' });
+    assert.deepEqual(startManualWaiting(input({ shinkansenStartTime: null })), { allowed: false, reason: 'NOT_RIDING_SHINKANSEN' });
+    assert.deepEqual(startManualWaiting(input({ shinkansenStartTime: 0 })), { allowed: false, reason: 'NOT_RIDING_SHINKANSEN' });
   });
 
   test('uses exact existing 60-minute duration, clears train timestamp, and does not mutate input', () => {
@@ -146,7 +148,7 @@ describe('Waiting lifecycle Core', () => {
   test('supports custom dynamic waiting duration and shinkansen segment limit', () => {
     // Custom wait duration: 30 minutes (1,800,000 ms) instead of default 60 minutes
     const customWaitMs = 30 * 60 * 1000;
-    const manualResult = startManualWaiting(input({ shinkansenWaitDurationMs: customWaitMs }));
+    const manualResult = startManualWaiting(input({ shinkansenStartTime: now - 60_000, shinkansenWaitDurationMs: customWaitMs }));
     assert.equal(manualResult.allowed, true);
     assert.equal(manualResult.duration, customWaitMs);
     assert.equal(manualResult.waitingUntil, now + customWaitMs);

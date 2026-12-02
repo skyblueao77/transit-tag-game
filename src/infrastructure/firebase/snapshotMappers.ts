@@ -1,19 +1,133 @@
-import type { EmergencyLocationProjection, ExposedLocation, GameConfig, Mission, PrivateLocation, User } from '../../../types';
-import type { GameLog } from '../../../types';
+import type {
+  AdminInviteConfig,
+  EmergencyLocationProjection,
+  ExposedLocation,
+  GameConfig,
+  GameLog,
+  Mission,
+  PrivateLocation,
+  TeamPlayerState,
+  User,
+} from '../../../types';
 import { isValidGameSessionId, validateGameSession } from '../../game/gameSession.ts';
 
 export function mapUserDocument(id: string, data: Record<string, unknown>): User {
-  const user: Record<string, unknown> = { id };
+  const user: Record<string, unknown> = { id, invincibleCards: 0 };
   for (const field of [
     'name', 'role', 'team', 'color', 'score', 'status', 'invincibleUntil',
-    'waitingUntil', 'invincibleCards', 'lastStation', 'shinkansenStartTime',
-    'lastCompletionId', 'protectionZone', 'shinkansenSegmentCount', 'penaltyRevealUntil',
+    'waitingUntil', 'lastCompletionId', 'lastLogId', 'protectionZone', 'penaltyRevealUntil',
   ]) {
     if (Object.hasOwn(data, field)) user[field] = data[field];
   }
   if (isValidGameSessionId(data.gameSessionId)) user.gameSessionId = data.gameSessionId;
-  if (typeof data.joinCode === 'string' && data.joinCode.length > 0) user.joinCode = data.joinCode;
   return user as unknown as User;
+}
+
+export function mapTeamPlayerStateDocument(
+  id: string,
+  data: Record<string, unknown>,
+): TeamPlayerState | null {
+  const team = data.team;
+  if ((team !== 'A' && team !== 'B') || !isValidGameSessionId(data.gameSessionId)) {
+    return null;
+  }
+  const state: TeamPlayerState = {
+    id,
+    team,
+    gameSessionId: data.gameSessionId,
+    shinkansenSegmentCount: typeof data.shinkansenSegmentCount === 'number' && Number.isFinite(data.shinkansenSegmentCount)
+      ? data.shinkansenSegmentCount
+      : 0,
+    invincibleCards: typeof data.invincibleCards === 'number' && Number.isFinite(data.invincibleCards)
+      ? data.invincibleCards
+      : 0,
+  };
+  if (typeof data.lastStation === 'string') {
+    state.lastStation = data.lastStation;
+  }
+  if (typeof data.shinkansenStartTime === 'number' && Number.isFinite(data.shinkansenStartTime)) {
+    state.shinkansenStartTime = data.shinkansenStartTime;
+  } else if (data.shinkansenStartTime === null) {
+    state.shinkansenStartTime = null;
+  }
+  return state;
+}
+
+export function mapTeamPlayerStateDocuments(
+  documents: readonly { id: string; data: Record<string, unknown> }[],
+): Record<string, TeamPlayerState> {
+  const mapped: Record<string, TeamPlayerState> = {};
+  for (const document of documents) {
+    const state = mapTeamPlayerStateDocument(document.id, document.data);
+    if (state) mapped[document.id] = state;
+  }
+  return mapped;
+}
+
+export function mergeUsersWithTeamStates(
+  users: readonly User[],
+  teamStates: Record<string, TeamPlayerState>,
+): User[] {
+  return users.map(user => {
+    const state = teamStates[user.id];
+    if (!state || (user.gameSessionId && state.gameSessionId !== user.gameSessionId)) {
+      return user;
+    }
+    const merged: User = {
+      ...user,
+      invincibleCards: state.invincibleCards,
+      shinkansenSegmentCount: state.shinkansenSegmentCount,
+    };
+    if (typeof state.lastStation === 'string' && state.lastStation.length > 0) {
+      merged.lastStation = state.lastStation;
+    } else {
+      delete merged.lastStation;
+    }
+    if (typeof state.shinkansenStartTime === 'number' && Number.isFinite(state.shinkansenStartTime) && state.shinkansenStartTime > 0) {
+      merged.shinkansenStartTime = state.shinkansenStartTime;
+    } else {
+      delete merged.shinkansenStartTime;
+    }
+    return merged;
+  });
+}
+
+export function mapAdminInviteDocument(data: Record<string, unknown> | null): AdminInviteConfig | null {
+  if (!data
+    || typeof data.currentJoinCode !== 'string'
+    || data.currentJoinCode.length === 0
+    || !isValidGameSessionId(data.gameSessionId)) {
+    return null;
+  }
+  return {
+    currentJoinCode: data.currentJoinCode,
+    gameSessionId: data.gameSessionId,
+    updatedAt: typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : 0,
+  };
+}
+
+export function mapGameLogDocuments(
+  documents: readonly { id: string; data: Record<string, unknown> }[],
+): GameLog[] {
+  const logs: GameLog[] = [];
+  for (const { id, data } of documents) {
+    if (typeof data.message !== 'string'
+      || (data.type !== 'CAPTURE' && data.type !== 'MISSION' && data.type !== 'SYSTEM' && data.type !== 'EMERGENCY')) {
+      continue;
+    }
+    const timestamp = firestoreTimestampMillis(data.timestamp)
+      ?? (typeof data.timestamp === 'number' && Number.isFinite(data.timestamp) ? data.timestamp : 0);
+    logs.push({
+      id: typeof data.id === 'string' && data.id.length > 0 ? data.id : id,
+      ...(isValidGameSessionId(data.gameSessionId) ? { gameSessionId: data.gameSessionId } : {}),
+      timestamp,
+      message: data.message,
+      type: data.type,
+      ...(typeof data.actorUid === 'string' && data.actorUid.length > 0 ? { actorUid: data.actorUid } : {}),
+    });
+  }
+  logs.sort((a, b) => b.timestamp - a.timestamp);
+  return logs;
 }
 
 
@@ -108,8 +222,7 @@ export function mapExposedLocationDocuments(
     const expiresAt = firestoreTimestampMillis(data.expiresAt);
     if (capturedAt === null || expiresAt === null) continue;
     const revealScope = data.revealScope;
-    if (revealScope !== undefined
-      && revealScope !== 'GLOBAL' && revealScope !== 'TEAM_A'
+    if (revealScope !== 'GLOBAL' && revealScope !== 'TEAM_A'
       && revealScope !== 'TEAM_B' && revealScope !== 'PENALTY') continue;
     mapped[document.id] = {
       gameSessionId: data.gameSessionId,
@@ -117,7 +230,7 @@ export function mapExposedLocationDocuments(
       longitude: data.longitude,
       capturedAt,
       expiresAt,
-      revealScope: (revealScope ?? 'INDIVIDUAL') as ExposedLocation['revealScope'],
+      revealScope,
     };
   }
   return mapped;
@@ -129,7 +242,7 @@ export function mapGameConfigDocument(
 ): GameConfig {
   const config: GameConfig = {
     ...defaults,
-    logs: Array.isArray(data.logs) ? data.logs as GameLog[] : [],
+    logs: [],
   };
   if (typeof data.currentArea === 'string') config.currentArea = data.currentArea;
   if (typeof data.currentRegion === 'string') config.currentRegion = data.currentRegion;
@@ -159,6 +272,8 @@ export function mapGameConfigDocument(
   if (data.teamBRole === 'ONI' || data.teamBRole === 'RUNNER') config.teamBRole = data.teamBRole;
   if (typeof data.nextRevealTime === 'number' && Number.isFinite(data.nextRevealTime)) config.nextRevealTime = data.nextRevealTime;
   if (typeof data.lastCaptureTargetId === 'string') config.lastCaptureTargetId = data.lastCaptureTargetId;
+  if (typeof data.lastCaptureEventId === 'string') config.lastCaptureEventId = data.lastCaptureEventId;
+  if (typeof data.lastLogId === 'string') config.lastLogId = data.lastLogId;
   if (data.victoryMode === 'SURVIVAL' || data.victoryMode === 'SCORE_SWAP') config.victoryMode = data.victoryMode;
   for (const field of [
     'shinkansenMaxMinutes', 'shinkansenMaxSegments', 'postShinkansenWaitMinutes',
@@ -177,9 +292,6 @@ export function mapGameConfigDocument(
     config[field] = timestamp ?? (typeof value === 'number' && Number.isFinite(value) ? value : undefined);
   }
 
-  if (typeof data.currentJoinCode === 'string' && data.currentJoinCode.length > 0) {
-    config.currentJoinCode = data.currentJoinCode;
-  }
   if (typeof data.registrationOpen === 'boolean') {
     config.registrationOpen = data.registrationOpen;
   }

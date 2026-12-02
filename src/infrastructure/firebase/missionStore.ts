@@ -10,8 +10,7 @@ import {
 import type { Mission } from '../../../types';
 import { isValidMissionDocumentId } from '../../game/adminMission';
 import { db } from './firebaseClient';
-import { appendToConfigLogs, assertAdmin, createLogId } from './gateways/shared';
-import { getServerNowMs } from './serverClock';
+import { assertAdmin, buildGameLogDocument, createLogId } from './gateways/shared';
 
 function sanitizeMissionShortField(value: unknown, fallback: string): string {
   if (value === undefined || value === null) return fallback;
@@ -123,7 +122,7 @@ interface AwardMissionInput {
  */
 export async function awardMissionCompletionByAdmin(input: AwardMissionInput): Promise<boolean> {
   try {
-    await assertAdmin();
+    const adminUid = await assertAdmin();
     if (
       (input.team !== 'A' && input.team !== 'B')
       || typeof input.missionId !== 'string' || input.missionId.trim().length === 0
@@ -154,17 +153,21 @@ export async function awardMissionCompletionByAdmin(input: AwardMissionInput): P
       }
 
       const scoreField = input.team === 'A' ? 'teamAScore' : 'teamBScore';
-      const now = getServerNowMs();
-      const updatedLogs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: `【運営承認】Team ${input.team} が「${input.title.trim()}」を達成！(+${input.points}pt)`,
-        type: 'MISSION',
-      });
+
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: input.expectedSessionId,
+          message: `【運営承認】Team ${input.team} が「${input.title.trim()}」を達成！(+${input.points}pt)`,
+          type: 'MISSION',
+          actorUid: adminUid,
+        }),
+      );
 
       transaction.update(configRef, {
         [scoreField]: increment(input.points),
-        logs: updatedLogs,
+        lastLogId: logId,
       });
 
       transaction.set(completionRef, {

@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import type { GameConfig, User, Mission, PrivateLocation, ExposedLocation } from '../../types';
+import type { GameConfig, User, Mission, PrivateLocation, ExposedLocation, TeamPlayerState } from '../../types';
 import { INITIAL_GAME_CONFIG } from '../../constants';
 import { canRevealLocation, hasActiveRevealWindow } from '../game';
 import { getServerNowMs } from '../infrastructure/firebase/serverClock';
+import { mergeUsersWithTeamStates } from '../infrastructure/firebase/snapshotMappers';
 import {
   createExposedLocationsSubscriber,
   type ExposedLocationsSubscriber,
@@ -10,16 +11,24 @@ import {
   subscribeGameConfig,
   subscribeMissions,
   subscribePlayers,
+  subscribeTeamStates,
 } from '../infrastructure/firebase/subscriptions';
 
 export interface UseGameSubscriptionsResult {
   allUsers: User[];
+  teamStates: Record<string, TeamPlayerState>;
   missions: Mission[];
   gameConfig: GameConfig;
   privateLocation: PrivateLocation | null;
   exposedLocations: Record<string, ExposedLocation>;
   setGameConfig: React.Dispatch<React.SetStateAction<GameConfig>>;
   setPrivateLocation: React.Dispatch<React.SetStateAction<PrivateLocation | null>>;
+}
+
+export interface UseGameSubscriptionsViewerOptions {
+  isAdmin?: boolean;
+  viewerTeam?: string;
+  viewerGameSessionId?: string;
 }
 
 export function useGameSubscriptions(
@@ -29,8 +38,11 @@ export function useGameSubscriptions(
   canSubscribeParticipants: boolean = Boolean(authUserId),
   onSubscriptionError?: (source: 'players' | 'missions' | 'exposedLocations', error: Error) => void,
   canSubscribeConfig: boolean = Boolean(authUserId),
+  viewerOptions?: UseGameSubscriptionsViewerOptions,
 ): UseGameSubscriptionsResult {
   const [rawUsers, setRawUsers] = useState<User[]>([]);
+  const [teamStatesA, setTeamStatesA] = useState<Record<string, TeamPlayerState>>({});
+  const [teamStatesB, setTeamStatesB] = useState<Record<string, TeamPlayerState>>({});
   const [missions, setMissions] = useState<Mission[]>([]);
   const [gameConfig, setGameConfig] = useState<GameConfig>(INITIAL_GAME_CONFIG);
   const [privateLocation, setPrivateLocation] = useState<PrivateLocation | null>(null);
@@ -39,12 +51,23 @@ export function useGameSubscriptions(
   const lastBroadcastTimeRef = useRef<number | null>(null);
   const exposedSubscriberRef = useRef<ExposedLocationsSubscriber | null>(null);
 
-  const allUsers = useMemo(
-    () => (gameConfig.gameSessionId
-      ? rawUsers.filter(user => user.gameSessionId === gameConfig.gameSessionId)
-      : rawUsers),
-    [rawUsers, gameConfig.gameSessionId],
+  const isAdminViewer = Boolean(viewerOptions?.isAdmin);
+  const viewerTeam = viewerOptions?.viewerTeam === 'A' || viewerOptions?.viewerTeam === 'B'
+    ? viewerOptions.viewerTeam
+    : undefined;
+  const effectiveSessionId = gameConfig.gameSessionId ?? viewerOptions?.viewerGameSessionId;
+
+  const teamStates = useMemo(
+    () => ({ ...teamStatesA, ...teamStatesB }),
+    [teamStatesA, teamStatesB],
   );
+
+  const allUsers = useMemo(() => {
+    const scoped = gameConfig.gameSessionId
+      ? rawUsers.filter(user => user.gameSessionId === gameConfig.gameSessionId)
+      : rawUsers;
+    return mergeUsersWithTeamStates(scoped, teamStates);
+  }, [rawUsers, gameConfig.gameSessionId, teamStates]);
 
   const exposedPlayerIds = useMemo(
     () => allUsers
@@ -99,7 +122,7 @@ export function useGameSubscriptions(
   );
 
   useEffect(() => {
-    if (!authUserId || !canSubscribeParticipants) {
+    if (!authUserId || !canSubscribeParticipants || (!isAdminViewer && !effectiveSessionId)) {
       setRawUsers([]);
       return;
     }
@@ -109,8 +132,49 @@ export function useGameSubscriptions(
         console.error('Error fetching users data:', error);
         onSubscriptionError?.('players', error);
       },
+      { isAdmin: isAdminViewer, gameSessionId: effectiveSessionId },
     );
-  }, [authUserId, canSubscribeParticipants, onSubscriptionError]);
+  }, [authUserId, canSubscribeParticipants, isAdminViewer, effectiveSessionId, onSubscriptionError]);
+
+  useEffect(() => {
+    const canSubTeamA = Boolean(
+      authUserId
+      && canSubscribeParticipants
+      && (isAdminViewer || (viewerTeam === 'A' && Boolean(effectiveSessionId))),
+    );
+    if (!canSubTeamA) {
+      setTeamStatesA({});
+      return;
+    }
+    return subscribeTeamStates(
+      'A',
+      setTeamStatesA,
+      error => {
+        console.error('Error fetching Team A states:', error);
+      },
+      { isAdmin: isAdminViewer, gameSessionId: effectiveSessionId },
+    );
+  }, [authUserId, canSubscribeParticipants, isAdminViewer, viewerTeam, effectiveSessionId]);
+
+  useEffect(() => {
+    const canSubTeamB = Boolean(
+      authUserId
+      && canSubscribeParticipants
+      && (isAdminViewer || (viewerTeam === 'B' && Boolean(effectiveSessionId))),
+    );
+    if (!canSubTeamB) {
+      setTeamStatesB({});
+      return;
+    }
+    return subscribeTeamStates(
+      'B',
+      setTeamStatesB,
+      error => {
+        console.error('Error fetching Team B states:', error);
+      },
+      { isAdmin: isAdminViewer, gameSessionId: effectiveSessionId },
+    );
+  }, [authUserId, canSubscribeParticipants, isAdminViewer, viewerTeam, effectiveSessionId]);
 
   useEffect(() => {
     if (!authUserId || !gameConfig.gameSessionId) {
@@ -211,6 +275,7 @@ export function useGameSubscriptions(
 
   return {
     allUsers,
+    teamStates,
     missions,
     gameConfig,
     privateLocation,

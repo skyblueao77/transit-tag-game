@@ -137,14 +137,17 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
     );
   });
 
-  test('valid normal mission completion atomically creates completion, updates player & team score + logs', () => {
+  test('valid normal mission completion atomically creates completion, updates player & team score + gameLogs', () => {
     const { db, sessionId } = createActiveParticipantDb({
       config: { activeMissionA: 'm01', activeMissionB: 'm02' },
     });
     db.seed('missions/m01', MISSIONS.find(m => m.id === 'm01'));
     db.seed('users/uA', {
       id: 'uA', name: 'Runner A', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/uA', {
+      id: 'uA', team: 'A', gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 0,
     });
 
     const compId = `A_${sessionId}_m01`;
@@ -167,20 +170,34 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
       {
         type: 'update',
         path: 'users/uA',
-        data: { score: 20, invincibleCards: 1, lastCompletionId: compId },
+        data: { score: 20, lastCompletionId: compId },
+      },
+      {
+        type: 'update',
+        path: 'teamStates/A/players/uA',
+        data: { invincibleCards: 1 },
+      },
+      {
+        type: 'set',
+        path: 'gameLogs/l1',
+        data: {
+          id: 'l1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL,
+          message: 'Team A completed m01', type: 'MISSION', actorUid: 'uA',
+        },
+        merge: false,
       },
       {
         type: 'update',
         path: 'game_config/current',
         data: {
           teamAScore: incrementSentinel(20),
-          logs: [{ id: 'l1', timestamp: db.serverNowMs, message: 'Team A completed m01', type: 'MISSION' }],
+          lastLogId: 'l1',
         },
       },
     ], { uid: 'uA', signInProvider: 'password' });
 
     assert.equal(db.rawGet('users/uA').score, 20);
-    assert.equal(db.rawGet('users/uA').invincibleCards, 1);
+    assert.equal(db.rawGet('teamStates/A/players/uA').invincibleCards, 1);
     assert.equal(db.rawGet('game_config/current').teamAScore, 20);
   });
 
@@ -189,30 +206,33 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
       config: { activeMissionA: 'm01', activeMissionB: 'm01' },
     });
     db.seed('missions/m01', MISSIONS.find(m => m.id === 'm01'));
-    db.seed('users/uA1', { id: 'uA1', name: 'A1', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0 });
-    db.seed('users/uA2', { id: 'uA2', name: 'A2', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0 });
-    db.seed('users/uB1', { id: 'uB1', name: 'B1', role: 'ONI', team: 'B', color: '#3b82f6', score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0 });
+    db.seed('users/uA1', { id: 'uA1', name: 'A1', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: 'ACTIVE', gameSessionId: sessionId });
+    db.seed('users/uA2', { id: 'uA2', name: 'A2', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: 'ACTIVE', gameSessionId: sessionId });
+    db.seed('users/uB1', { id: 'uB1', name: 'B1', role: 'ONI', team: 'B', color: '#3b82f6', score: 0, status: 'ACTIVE', gameSessionId: sessionId });
 
     db.commitBatch([
       { type: 'set', path: `missionCompletions/A_${sessionId}_m01`, data: { gameSessionId: sessionId, missionId: 'm01', team: 'A', completedBy: 'uA1', points: 20, luckyReward: false, isFinalMission: false, completedAt: SERVER_TIMESTAMP_SENTINEL }, merge: false },
-      { type: 'update', path: 'users/uA1', data: { score: 20, invincibleCards: 0, lastCompletionId: `A_${sessionId}_m01` } },
-      { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), logs: [{ id: 'l1', timestamp: db.serverNowMs, message: 'A1', type: 'MISSION' }] } },
+      { type: 'update', path: 'users/uA1', data: { score: 20, lastCompletionId: `A_${sessionId}_m01` } },
+      { type: 'set', path: 'gameLogs/l1', data: { id: 'l1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'A1', type: 'MISSION', actorUid: 'uA1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), lastLogId: 'l1' } },
     ], { uid: 'uA1', signInProvider: 'password' });
 
     // A2 cannot complete same mission again:
     assert.throws(() => {
       db.commitBatch([
         { type: 'set', path: `missionCompletions/A_${sessionId}_m01`, data: { gameSessionId: sessionId, missionId: 'm01', team: 'A', completedBy: 'uA2', points: 20, luckyReward: false, isFinalMission: false, completedAt: SERVER_TIMESTAMP_SENTINEL }, merge: false },
-        { type: 'update', path: 'users/uA2', data: { score: 20, invincibleCards: 0, lastCompletionId: `A_${sessionId}_m01` } },
-        { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), logs: [{ id: 'l2', timestamp: db.serverNowMs, message: 'A2', type: 'MISSION' }, ...db.rawGet('game_config/current').logs] } },
+        { type: 'update', path: 'users/uA2', data: { score: 20, lastCompletionId: `A_${sessionId}_m01` } },
+        { type: 'set', path: 'gameLogs/l2', data: { id: 'l2', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'A2', type: 'MISSION', actorUid: 'uA2' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), lastLogId: 'l2' } },
       ], { uid: 'uA2', signInProvider: 'password' });
     }, RulePermissionError);
 
     // B1 CAN complete m01 for Team B:
     db.commitBatch([
       { type: 'set', path: `missionCompletions/B_${sessionId}_m01`, data: { gameSessionId: sessionId, missionId: 'm01', team: 'B', completedBy: 'uB1', points: 20, luckyReward: false, isFinalMission: false, completedAt: SERVER_TIMESTAMP_SENTINEL }, merge: false },
-      { type: 'update', path: 'users/uB1', data: { score: 20, invincibleCards: 0, lastCompletionId: `B_${sessionId}_m01` } },
-      { type: 'update', path: 'game_config/current', data: { teamBScore: incrementSentinel(20), logs: [{ id: 'l3', timestamp: db.serverNowMs, message: 'B1', type: 'MISSION' }, ...db.rawGet('game_config/current').logs] } },
+      { type: 'update', path: 'users/uB1', data: { score: 20, lastCompletionId: `B_${sessionId}_m01` } },
+      { type: 'set', path: 'gameLogs/l3', data: { id: 'l3', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'B1', type: 'MISSION', actorUid: 'uB1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { teamBScore: incrementSentinel(20), lastLogId: 'l3' } },
     ], { uid: 'uB1', signInProvider: 'password' });
     assert.equal(db.rawGet('game_config/current').teamBScore, 20);
   });
@@ -221,12 +241,13 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
     test(`rejects mission completion when player status is ${blockedStatus}`, () => {
       const { db, sessionId } = createActiveParticipantDb({ config: { activeMissionA: 'm01' } });
       db.seed('missions/m01', MISSIONS.find(m => m.id === 'm01'));
-      db.seed('users/uA', { id: 'uA', name: 'A', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: blockedStatus, gameSessionId: sessionId, invincibleCards: 0 });
+      db.seed('users/uA', { id: 'uA', name: 'A', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: blockedStatus, gameSessionId: sessionId });
       assert.throws(() => {
         db.commitBatch([
           { type: 'set', path: `missionCompletions/A_${sessionId}_m01`, data: { gameSessionId: sessionId, missionId: 'm01', team: 'A', completedBy: 'uA', points: 20, luckyReward: false, isFinalMission: false, completedAt: SERVER_TIMESTAMP_SENTINEL }, merge: false },
-          { type: 'update', path: 'users/uA', data: { score: 20, invincibleCards: 0, lastCompletionId: `A_${sessionId}_m01` } },
-          { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), logs: [{ id: 'l1', timestamp: db.serverNowMs, message: 'A', type: 'MISSION' }] } },
+          { type: 'update', path: 'users/uA', data: { score: 20, lastCompletionId: `A_${sessionId}_m01` } },
+          { type: 'set', path: 'gameLogs/l1', data: { id: 'l1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'A', type: 'MISSION', actorUid: 'uA' }, merge: false },
+          { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(20), lastLogId: 'l1' } },
         ], { uid: 'uA', signInProvider: 'password' });
       }, RulePermissionError);
     });
@@ -313,8 +334,9 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
     const compId = `B_${sessionId}_final_02`;
     db.commitBatch([
       { type: 'set', path: `missionCompletions/${compId}`, data: { gameSessionId: sessionId, missionId: 'final_02', team: 'B', completedBy: 'uB', points: 100, luckyReward: false, isFinalMission: true, completedAt: FsTimestamp.fromMillis(db.serverNowMs) }, merge: false },
-      { type: 'update', path: 'users/uB', data: { score: 110, invincibleCards: 0, lastCompletionId: compId } },
-      { type: 'update', path: 'game_config/current', data: { teamBScore: incrementSentinel(100), logs: [{ id: 'lf', timestamp: db.serverNowMs, message: 'Final B!', type: 'MISSION' }] } },
+      { type: 'update', path: 'users/uB', data: { score: 110, lastCompletionId: compId } },
+      { type: 'set', path: 'gameLogs/lf', data: { id: 'lf', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Final B!', type: 'MISSION', actorUid: 'uB' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { teamBScore: incrementSentinel(100), lastLogId: 'lf' } },
     ], { uid: 'uB', signInProvider: 'password' });
 
     assert.equal(db.rawGet('users/uB').score, 110);

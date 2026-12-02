@@ -1,14 +1,17 @@
 import type React from 'react';
+import { useEffect, useState } from 'react';
 import { History, LogOut, Trophy } from 'lucide-react';
 import type { GameLog } from '../../../types';
 import type { SafetyAction, SafetyReasonCode } from '../../game/playerSafety';
+import { fetchSessionGameLogs } from '../../infrastructure/firebase/subscriptions';
 import SafetyActionDialog from './SafetyActionDialog';
 
 interface FinalResultViewProps {
   winner: 'A' | 'B' | 'DRAW';
   aScore: number;
   bScore: number;
-  logs: GameLog[];
+  gameSessionId?: string;
+  logs?: GameLog[];
   safetyDialogOpen: boolean;
   safetyActionBusy: boolean;
   onOpenSafetyDialog: () => void;
@@ -21,14 +24,38 @@ const FinalResultView: React.FC<FinalResultViewProps> = ({
   winner,
   aScore,
   bScore,
-  logs,
+  gameSessionId,
+  logs: initialLogs,
   safetyDialogOpen,
   safetyActionBusy,
   onOpenSafetyDialog,
   onCloseSafetyDialog,
   onChooseSafetyAction,
   onSignOutAndReload,
-}) => (
+}) => {
+  const [fetchedLogs, setFetchedLogs] = useState<GameLog[] | null>(null);
+
+  useEffect(() => {
+    if (!gameSessionId) {
+      setFetchedLogs(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchSessionGameLogs(gameSessionId)
+      .then(items => {
+        if (!cancelled) setFetchedLogs(items);
+      })
+      .catch(error => {
+        console.error('Failed to fetch session game logs:', error);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [gameSessionId]);
+
+  const logs = fetchedLogs ?? initialLogs ?? [];
+
+  return (
   <div className="min-h-[100dvh] bg-slate-900 text-white p-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] flex flex-col items-center overflow-y-auto">
     <Trophy size={80} className="text-amber-500 mb-6 animate-bounce" />
     <h1 className="text-4xl font-black italic mb-2">FINAL RESULT</h1>
@@ -99,6 +126,7 @@ const FinalResultView: React.FC<FinalResultViewProps> = ({
       <LogOut size={18} /> 最初に戻る
     </button>
   </div>
-);
+  );
+};
 
 export default FinalResultView;

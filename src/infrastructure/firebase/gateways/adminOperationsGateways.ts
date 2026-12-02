@@ -39,7 +39,7 @@ import { MISSIONS } from '../../../../constants.ts';
 import type { Mission } from '../../../../types.ts';
 import type { DynamicRuleSettings } from '../../../game/types.ts';
 import {
-  appendToConfigLogs,
+  buildGameLogDocument,
   createLogId,
   generateSecureId,
   isIntInRange,
@@ -138,16 +138,20 @@ export const clientAdminRevealGateway: AdminRevealGateway = {
         }
 
         const scopeLabel = input.scope === 'GLOBAL' ? '全員' : input.scope === 'TEAM_A' ? 'Team A' : 'Team B';
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `管理者が${scopeLabel}の位置情報を${input.durationMinutes}分間強制公開しました`,
-          type: 'SYSTEM',
-        });
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `管理者が${scopeLabel}の位置情報を${input.durationMinutes}分間強制公開しました`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         transaction.update(configRef, {
           [revealSchedule.configField]: Timestamp.fromMillis(revealSchedule.expiresAt),
-          logs,
+          lastLogId: logId,
         });
 
         const result: AdminRevealResult = {
@@ -246,16 +250,20 @@ export const clientAdminScoreAdjustmentGateway: AdminScoreAdjustmentGateway = {
 
         const now = getServerNowMs();
         const sign = adjustment.delta > 0 ? `+${adjustment.delta}` : `${adjustment.delta}`;
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `管理者が Team ${adjustment.team} のスコアを補正しました (${sign}pt, 理由: ${adjustment.reasonCode})`,
-          type: 'SYSTEM',
-        });
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `管理者が Team ${adjustment.team} のスコアを補正しました (${sign}pt, 理由: ${adjustment.reasonCode})`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
 
         transaction.update(configRef, {
           [adjustment.scoreField]: adjustment.nextScore,
-          logs,
+          lastLogId: logId,
         });
 
         const result: AdjustTeamScoreResult = {
@@ -593,16 +601,20 @@ export async function sendAdminBroadcast(message: string, expectedSessionId: str
       }
       const now = getServerNowMs();
       const logId = generateSecureId('log');
-      const logs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: `📢 【運営通知】${trimmed}`,
-        type: 'SYSTEM',
-      });
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: expectedSessionId,
+          message: `📢 【運営通知】${trimmed}`,
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
       transaction.update(configRef, {
         broadcastMessage: trimmed,
         broadcastTime: now,
-        logs,
+        lastLogId: logId,
       });
     });
     return true;
@@ -680,14 +692,18 @@ export async function updateAdminRuleSettings(
       if (settings.periodicRevealIntervalMinutes !== undefined) detailParts.push(`定期開示:${settings.periodicRevealIntervalMinutes}分毎`);
 
       const logMsg = `⚙️ 【ルール変更】管理者がルール設定を更新しました${detailParts.length > 0 ? ` (${detailParts.join(', ')})` : ''}`;
-      const logs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: logMsg,
-        type: 'SYSTEM',
-      });
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: expectedSessionId,
+          message: logMsg,
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
 
-      updates.logs = logs;
+      updates.lastLogId = logId;
       updates.broadcastMessage = '【ルール変更】管理者がゲームルール設定を更新しました。';
       updates.broadcastTime = now;
 
@@ -748,15 +764,19 @@ export async function applyAdminPenaltyReveal(
       const logId = generateSecureId('log');
       const playerName = userData.name ?? 'Player';
       const logMsg = `🚨 【ペナルティ発動】${playerName}（Team ${userData.team ?? ''}）の位置情報が${durationMinutes}分間常時公開されました`;
-      const logs = appendToConfigLogs(configData.logs, {
-        id: logId,
-        now,
-        message: logMsg,
-        type: 'SYSTEM',
-      });
+      transaction.set(
+        doc(db, 'gameLogs', logId),
+        buildGameLogDocument({
+          id: logId,
+          gameSessionId: expectedSessionId,
+          message: logMsg,
+          type: 'SYSTEM',
+          actorUid: uid,
+        }),
+      );
 
       transaction.update(configRef, {
-        logs,
+        lastLogId: logId,
         broadcastMessage: logMsg,
         broadcastTime: now,
       });

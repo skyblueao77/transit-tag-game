@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
+  mapAdminInviteDocument,
   mapEmergencyLocationProjection,
   mapExposedLocationDocuments,
   mapGameConfigDocument,
+  mapGameLogDocuments,
   mapMissionDocuments,
   mapPlayerDocuments,
   mapPrivateLocation,
+  mapTeamPlayerStateDocuments,
   mapUserDocument,
+  mergeUsersWithTeamStates,
 } from '../src/infrastructure/firebase/snapshotMappers.ts';
 
 const defaults = {
@@ -22,11 +26,11 @@ describe('Firebase snapshot mappers', () => {
     assert.deepEqual(mapUserDocument('uid-1', {
       id: 'spoofed-id', name: 'Player', gameSessionId: 'bad/session', ignored: true,
     }), {
-      id: 'uid-1', name: 'Player',
+      id: 'uid-1', invincibleCards: 0, name: 'Player',
     });
     assert.deepEqual(mapPlayerDocuments([
       { id: 'uid-1', data: { name: 'Player' } },
-    ]), [{ id: 'uid-1', name: 'Player' }]);
+    ]), [{ id: 'uid-1', invincibleCards: 0, name: 'Player' }]);
     assert.deepEqual(mapMissionDocuments([
       { id: 'mission-1', data: { title: 'Mission', ignored: true } },
     ]), [{ id: 'mission-1', title: 'Mission' }]);
@@ -108,27 +112,55 @@ describe('Firebase snapshot mappers', () => {
       'uid-1': {
         gameSessionId: 'session-2', latitude: 35, longitude: 139, capturedAt: 50, expiresAt: 100, revealScope: 'TEAM_A',
       },
-      'uid-2': {
-        gameSessionId: 'session-2', latitude: 35, longitude: 139, capturedAt: 50, expiresAt: 100, revealScope: 'INDIVIDUAL',
-      },
       'uid-penalty': {
         gameSessionId: 'session-2', latitude: 35.68, longitude: 139.76, capturedAt: 50, expiresAt: 100, revealScope: 'PENALTY',
       },
     });
   });
 
-  test('merges game config defaults and normalizes missing logs', () => {
-    assert.deepEqual(mapGameConfigDocument({ teamAScore: 12 }, defaults), {
+  test('merges game config defaults without reading legacy logs/joinCode fields and maps split collections', () => {
+    assert.deepEqual(mapGameConfigDocument({ teamAScore: 12, currentJoinCode: 'legacy', logs: [{ id: 'log-1' }] }, defaults), {
       ...defaults,
       teamAScore: 12,
     });
-    assert.deepEqual(mapGameConfigDocument({ logs: [{ id: 'log-1' }] }, defaults).logs, [
-      { id: 'log-1' },
-    ]);
     const config = mapGameConfigDocument({
       locationRevealUntil: { toMillis: () => 200 }, teamARevealUntil: 300,
     }, defaults);
     assert.equal(config.locationRevealUntil, 200);
     assert.equal(config.teamARevealUntil, 300);
+
+    const teamStates = mapTeamPlayerStateDocuments([
+      {
+        id: 'uid-1',
+        data: {
+          team: 'A',
+          gameSessionId: 'session-1',
+          lastStation: '東京駅',
+          shinkansenStartTime: 1000,
+          shinkansenSegmentCount: 2,
+          invincibleCards: 1,
+        },
+      },
+    ]);
+    const merged = mergeUsersWithTeamStates([
+      { id: 'uid-1', name: 'A1', role: 'RUNNER', team: 'A', color: '#ef4444', score: 0, status: 'ACTIVE', gameSessionId: 'session-1', invincibleCards: 0 },
+    ], teamStates);
+    assert.equal(merged[0].lastStation, '東京駅');
+    assert.equal(merged[0].invincibleCards, 1);
+    assert.equal(merged[0].shinkansenSegmentCount, 2);
+    assert.equal(merged[0].shinkansenStartTime, 1000);
+
+    assert.deepEqual(mapAdminInviteDocument({ currentJoinCode: 'code_0123456789ab', gameSessionId: 'session-1', updatedAt: 500 }), {
+      currentJoinCode: 'code_0123456789ab',
+      gameSessionId: 'session-1',
+      updatedAt: 500,
+    });
+
+    const timestamp = millis => ({ toMillis: () => millis });
+    const mappedLogs = mapGameLogDocuments([
+      { id: 'l1', data: { id: 'l1', gameSessionId: 'session-1', timestamp: timestamp(100), message: 'First', type: 'SYSTEM', actorUid: 'u1' } },
+      { id: 'l2', data: { id: 'l2', gameSessionId: 'session-1', timestamp: timestamp(200), message: 'Second', type: 'CAPTURE', actorUid: 'u2' } },
+    ]);
+    assert.deepEqual(mappedLogs.map(l => l.id), ['l2', 'l1']);
   });
 });

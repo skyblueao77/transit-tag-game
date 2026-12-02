@@ -48,14 +48,14 @@ import {
   type SafetyReasonCode,
 } from '../../../game/playerSafety.ts';
 import { resolveEmergencyLocationProjection } from '../../../game/emergencyLocationProjection.ts';
-import { canUsePowerup } from '../../../game/phases.ts';
+import { canUsePowerup, isGameActive } from '../../../game/phases.ts';
 import { getPlayerRole } from '../../../game/roles.ts';
 import {
   isValidGameSessionId,
   sessionScopedCompletionId,
   validateExpectedSession,
 } from '../../../game/gameSession.ts';
-import { appendToConfigLogs, createLogId } from './shared.ts';
+import { buildGameLogDocument, createLogId, generateSecureId } from './shared.ts';
 import { getServerNowMs } from '../serverClock.ts';
 
 // ============================================================
@@ -95,6 +95,7 @@ export const clientCaptureGateway: CaptureGateway = {
       }
 
       const logId = createLogId();
+      const captureEventId = generateSecureId('cap');
 
       return await runTransaction(db, async transaction => {
         const configRef = doc(db, 'game_config', 'current');
@@ -113,16 +114,18 @@ export const clientCaptureGateway: CaptureGateway = {
         );
         const now = getServerNowMs();
 
+        const userSnapshotById = new Map<string, Record<string, unknown>>();
         const roster: CapturePlayer[] = [];
         for (const snap of userSnaps) {
           if (!snap.exists()) continue;
           const data = snap.data();
           if (data.team !== 'A' && data.team !== 'B') continue;
+          userSnapshotById.set(snap.id, data);
           roster.push({
             id: snap.id,
             team: data.team,
             status: (data.status ?? 'ACTIVE') as CapturePlayerStatus,
-            invincibleCards: typeof data.invincibleCards === 'number' ? data.invincibleCards : 0,
+            invincibleCards: 0,
             ...(typeof data.invincibleUntil === 'number' ? { invincibleUntil: data.invincibleUntil } : {}),
             ...(data.protectionZone ? { protectionZone: data.protectionZone } : {}),
           });
@@ -169,40 +172,55 @@ export const clientCaptureGateway: CaptureGateway = {
           ? `Team ${capture.reward.team} の鬼が逃走者を確保！(+${capture.reward.scoreDelta}pt)`
           : `Team ${capture.reward.team} が捕獲成功！攻守交代 (+${capture.reward.scoreDelta}pt)`;
 
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: logMessage,
-          type: 'CAPTURE',
-        });
-
         const teamScoreField = capture.reward.team === 'A' ? 'teamAScore' : 'teamBScore';
 
         const configUpdates: UpdateData<DocumentData> = {
           teamARole: capture.teamRoles.teamARole,
           teamBRole: capture.teamRoles.teamBRole,
           lastCaptureTargetId: input.targetId,
+          lastCaptureEventId: captureEventId,
+          lastLogId: logId,
           [teamScoreField]: increment(capture.reward.scoreDelta),
-          logs,
         };
         if (capture.nextRevealTime !== undefined) {
           configUpdates.nextRevealTime = capture.nextRevealTime;
         }
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: logMessage,
+            type: 'CAPTURE',
+            actorUid: captorId,
+          }),
+        );
         transaction.update(configRef, configUpdates);
 
         for (const change of capture.playerChanges) {
-          const userRef = doc(db, 'users', change.playerId);
-          const updates: UpdateData<DocumentData> = {
-            status: change.status,
-            waitingUntil: change.waitingUntil,
-          };
-          if (change.invincibleUntil !== undefined) {
-            updates.invincibleUntil = change.invincibleUntil;
+          const existing = userSnapshotById.get(change.playerId);
+          const existingStatus = existing?.status;
+          const existingWaitingUntil = typeof existing?.waitingUntil === 'number' ? existing.waitingUntil : 0;
+          if (
+            existingStatus !== change.status
+            || existingWaitingUntil !== change.waitingUntil
+            || change.invincibleUntil !== undefined
+          ) {
+            const userRef = doc(db, 'users', change.playerId);
+            const updates: UpdateData<DocumentData> = {
+              status: change.status,
+              waitingUntil: change.waitingUntil,
+            };
+            if (change.invincibleUntil !== undefined) {
+              updates.invincibleUntil = change.invincibleUntil;
+            }
+            transaction.update(userRef, updates);
           }
           if (change.invincibleCardsDelta !== 0) {
-            updates.invincibleCards = increment(change.invincibleCardsDelta);
+            transaction.update(doc(db, 'teamStates', captor.team, 'players', change.playerId), {
+              invincibleCards: increment(change.invincibleCardsDelta),
+            });
           }
-          transaction.update(userRef, updates);
         }
 
         return { ok: true, capture };
@@ -246,6 +264,12 @@ export const clientInvincibilityGateway: InvincibilityGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        if (userData.team !== 'A' && userData.team !== 'B') {
+          return { ok: false, reason: 'WRONG_ROLE' };
+        }
+        const teamStateRef = doc(db, 'teamStates', userData.team, 'players', uid);
+        const teamStateSnap = await transaction.get(teamStateRef);
+
         if (!canUsePowerup(configData.gameStatus)) {
           return { ok: false, reason: 'POWERUP_NOT_ALLOWED', domainReason: 'PHASE' };
         }
@@ -256,7 +280,8 @@ export const clientInvincibilityGateway: InvincibilityGateway = {
         );
         if (role !== 'RUNNER') return { ok: false, reason: 'WRONG_ROLE' };
 
-        const cards = typeof userData.invincibleCards === 'number' ? userData.invincibleCards : 0;
+        const teamStateData = teamStateSnap.exists() ? teamStateSnap.data() : {};
+        const cards = typeof teamStateData.invincibleCards === 'number' ? teamStateData.invincibleCards : 0;
         if (cards <= 0) return { ok: false, reason: 'NO_CARDS' };
 
         const currentUntil = typeof userData.invincibleUntil === 'number' ? userData.invincibleUntil : 0;
@@ -278,18 +303,23 @@ export const clientInvincibilityGateway: InvincibilityGateway = {
         }
 
         const remainingCards = cards + result.cardDelta;
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `${userData.name ?? 'Player'} が無敵カードを発動しました（30分間無敵）`,
-          type: 'SYSTEM',
-        });
-
-        transaction.update(userRef, {
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `${userData.name ?? 'Player'} が無敵カードを発動しました（30分間無敵）`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
+        transaction.update(teamStateRef, {
           invincibleCards: remainingCards,
+        });
+        transaction.update(userRef, {
           invincibleUntil: result.invincibleUntil,
         });
-        transaction.update(configRef, { logs });
+        transaction.update(configRef, { lastLogId: logId });
 
         return {
           ok: true,
@@ -338,7 +368,6 @@ export const clientMissionCompletionGateway: MissionCompletionGateway = {
         if (!configSnap.exists()) return { ok: false, reason: 'SESSION_CHANGED' };
         if (!missionSnap.exists()) return { ok: false, reason: 'MISSION_NOT_FOUND' };
 
-        const now = getServerNowMs();
         const userData = userSnap.data();
         const configData = configSnap.data();
         const missionData = missionSnap.data();
@@ -355,7 +384,11 @@ export const clientMissionCompletionGateway: MissionCompletionGateway = {
           input.missionId,
         );
         const completionRef = doc(db, 'missionCompletions', completionId);
-        const completionSnap = await transaction.get(completionRef);
+        const teamStateRef = doc(db, 'teamStates', userData.team, 'players', uid);
+        const [completionSnap, teamStateSnap] = await Promise.all([
+          transaction.get(completionRef),
+          transaction.get(teamStateRef),
+        ]);
         if (completionSnap.exists()) return { ok: false, reason: 'ALREADY_COMPLETED' };
 
         const isFinal = !!configData.isFinalMissionActive && configData.activeFinalMissionId === input.missionId;
@@ -381,12 +414,20 @@ export const clientMissionCompletionGateway: MissionCompletionGateway = {
         const score = calculateMissionScore(reward, Math.random());
 
         const teamScoreField = userData.team === 'A' ? 'teamAScore' : 'teamBScore';
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `Team ${userData.team} (${userData.name ?? 'Player'}) が「${missionData.title ?? input.missionId}」を達成！(+${score.teamScoreDelta}pt)`,
-          type: 'MISSION',
-        });
+        const currentCards = teamStateSnap.exists() && typeof teamStateSnap.data().invincibleCards === 'number'
+          ? teamStateSnap.data().invincibleCards
+          : 0;
+
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `Team ${userData.team} (${userData.name ?? 'Player'}) が「${missionData.title ?? input.missionId}」を達成！(+${score.teamScoreDelta}pt)`,
+            type: 'MISSION',
+            actorUid: uid,
+          }),
+        );
 
         transaction.set(completionRef, {
           gameSessionId: sessionValidation.gameSessionId,
@@ -401,13 +442,18 @@ export const clientMissionCompletionGateway: MissionCompletionGateway = {
 
         transaction.update(userRef, {
           score: (typeof userData.score === 'number' ? userData.score : 0) + score.playerScoreDelta,
-          invincibleCards: (typeof userData.invincibleCards === 'number' ? userData.invincibleCards : 0) + score.invincibleCardDelta,
           lastCompletionId: completionId,
         });
 
+        if (score.invincibleCardDelta > 0) {
+          transaction.update(teamStateRef, {
+            invincibleCards: currentCards + score.invincibleCardDelta,
+          });
+        }
+
         transaction.update(configRef, {
           [teamScoreField]: increment(score.teamScoreDelta),
-          logs,
+          lastLogId: logId,
         });
 
         return {
@@ -455,6 +501,12 @@ export const clientWaitingGateway: WaitingGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        if (userData.team !== 'A' && userData.team !== 'B') {
+          return { ok: false, reason: 'INVALID_STATUS' };
+        }
+        const teamStateRef = doc(db, 'teamStates', userData.team, 'players', uid);
+        const teamStateSnap = await transaction.get(teamStateRef);
+
         const role = getPlayerRole(
           { team: userData.team },
           { teamARole: configData.teamARole, teamBRole: configData.teamBRole },
@@ -473,11 +525,16 @@ export const clientWaitingGateway: WaitingGateway = {
           ? postShinkansenWaitMinutes * 60 * 1000
           : undefined;
 
+        const shinkansenStartTime = teamStateSnap.exists()
+          ? teamStateSnap.data().shinkansenStartTime
+          : undefined;
+
         const result = startManualWaiting({
           status: userData.status,
           role,
           phase: configData.gameStatus,
           waitingUntil: userData.waitingUntil ?? 0,
+          shinkansenStartTime,
           now,
           shinkansenWaitDurationMs: waitDurationMs,
         });
@@ -486,19 +543,24 @@ export const clientWaitingGateway: WaitingGateway = {
           return { ok: false, reason: result.reason };
         }
 
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `${userData.name ?? 'Player'} が待機モードに入りました`,
-          type: 'SYSTEM',
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `${userData.name ?? 'Player'} が待機モードに入りました`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
+        transaction.update(teamStateRef, {
+          shinkansenStartTime: null,
         });
-
         transaction.update(userRef, {
           status: 'WAITING',
           waitingUntil: result.waitingUntil,
-          shinkansenStartTime: null,
         });
-        transaction.update(configRef, { logs });
+        transaction.update(configRef, { lastLogId: logId });
 
         return {
           ok: true,
@@ -537,6 +599,10 @@ export const clientWaitingGateway: WaitingGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        if (!isGameActive(configData.gameStatus)) {
+          return { ok: false, reason: 'PHASE' };
+        }
+
         if (userData.status === 'ACTIVE') {
           return { ok: true, resumed: false };
         }
@@ -555,19 +621,21 @@ export const clientWaitingGateway: WaitingGateway = {
           return { ok: true, resumed: false };
         }
 
-        const logs = appendToConfigLogs(configData.logs, {
-          id: logId,
-          now,
-          message: `${userData.name ?? 'Player'} がゲームに復帰しました`,
-          type: 'SYSTEM',
-        });
-
+        transaction.set(
+          doc(db, 'gameLogs', logId),
+          buildGameLogDocument({
+            id: logId,
+            gameSessionId: sessionValidation.gameSessionId,
+            message: `${userData.name ?? 'Player'} がゲームに復帰しました`,
+            type: 'SYSTEM',
+            actorUid: uid,
+          }),
+        );
         transaction.update(userRef, {
           status: 'ACTIVE',
           waitingUntil: 0,
-          shinkansenStartTime: null,
         });
-        transaction.update(configRef, { logs });
+        transaction.update(configRef, { lastLogId: logId });
 
         return { ok: true, resumed: true };
       });
@@ -621,6 +689,11 @@ export const clientSafetyActionGateway: SafetyActionGateway = {
         const sessionValidation = validateExpectedSession(configData, input.expectedSessionId);
         if (!sessionValidation.valid) return { ok: false, reason: 'SESSION_CHANGED' };
 
+        const teamStateRef = (userData.team === 'A' || userData.team === 'B')
+          ? doc(db, 'teamStates', userData.team, 'players', uid)
+          : null;
+        const teamStateSnap = teamStateRef ? await transaction.get(teamStateRef) : null;
+
         const decision = resolvePlayerSafetyAction({
           status: userData.status,
           action: input.action as SafetyAction,
@@ -635,23 +708,34 @@ export const clientSafetyActionGateway: SafetyActionGateway = {
 
         if (decision.changed) {
           const actionLabel = input.action === 'EMERGENCY' ? 'SOS発信' : 'リタイア';
-          const logs = appendToConfigLogs(configData.logs, {
-            id: logId,
-            now,
-            message: `⚠️ ${userData.name ?? 'Player'} が${actionLabel}しました`,
-            type: 'EMERGENCY',
-          });
+          transaction.set(
+            doc(db, 'gameLogs', logId),
+            buildGameLogDocument({
+              id: logId,
+              gameSessionId: sessionValidation.gameSessionId,
+              message: `⚠️ ${userData.name ?? 'Player'} が${actionLabel}しました`,
+              type: 'EMERGENCY',
+              actorUid: uid,
+            }),
+          );
 
           transaction.update(userRef, {
             status: decision.status,
             waitingUntil: 0,
-            shinkansenStartTime: null,
             invincibleUntil: 0,
           });
+          if (
+            teamStateRef
+            && teamStateSnap?.exists()
+            && teamStateSnap.data().shinkansenStartTime !== null
+            && teamStateSnap.data().shinkansenStartTime !== undefined
+          ) {
+            transaction.update(teamStateRef, { shinkansenStartTime: null });
+          }
           if ((decision.status === 'EMERGENCY' || decision.status === 'RETIRED') && exposedSnap.exists()) {
             transaction.delete(exposedRef);
           }
-          transaction.update(configRef, { logs });
+          transaction.update(configRef, { lastLogId: logId });
         }
 
         // 緊急位置プロジェクションの直接更新 (Sparkプラン対応: Cloud Functions Trigger不要化)

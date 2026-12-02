@@ -118,7 +118,7 @@ const AdminView: React.FC<Props> = ({ config, users = [], missions = [] }) => {
             inviteUrl={dashboard.inviteUrl}
             copiedLink={dashboard.copiedLink}
             copiedText={dashboard.copiedText}
-            currentJoinCode={config.currentJoinCode}
+            currentJoinCode={dashboard.currentJoinCode}
             registrationOpen={config.registrationOpen}
             isRotatingJoinCode={dashboard.isRotatingJoinCode}
             isTogglingRegistration={dashboard.isTogglingRegistration}
@@ -247,7 +247,7 @@ const AdminView: React.FC<Props> = ({ config, users = [], missions = [] }) => {
         <InviteQrModal
           qrDataUri={dashboard.qrDataUri}
           copiedLink={dashboard.copiedLink}
-          currentJoinCode={config.currentJoinCode}
+          currentJoinCode={dashboard.currentJoinCode}
           onCopyInviteUrl={() => { void dashboard.handleCopyInviteUrl(); }}
           onClose={() => dashboard.setShowQrModal(false)}
         />

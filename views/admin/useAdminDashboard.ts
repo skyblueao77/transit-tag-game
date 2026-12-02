@@ -44,6 +44,7 @@ import { generateSecureId } from '../../src/infrastructure/firebase/gateways/sha
 import {
   createEmergencyLocationProjectionsSubscriber,
   type EmergencyLocationProjectionsSubscriber,
+  subscribeAdminInviteConfig,
   subscribeMissionCompletions,
 } from '../../src/infrastructure/firebase/subscriptions';
 import type { PhaseControlAction } from './AdminPhaseControlSection';
@@ -79,6 +80,7 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedText, setCopiedText] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [currentJoinCode, setCurrentJoinCode] = useState<string | undefined>(undefined);
   const [isRotatingJoinCode, setIsRotatingJoinCode] = useState(false);
   const [isTogglingRegistration, setIsTogglingRegistration] = useState(false);
 
@@ -124,8 +126,8 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
   const inviteUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const base = `${window.location.origin}/#/`;
-    return config.currentJoinCode ? `${base}?join=${encodeURIComponent(config.currentJoinCode)}` : base;
-  }, [config.currentJoinCode]);
+    return currentJoinCode ? `${base}?join=${encodeURIComponent(currentJoinCode)}` : base;
+  }, [currentJoinCode]);
 
   const qrDataUri = useMemo(() => {
     if (!inviteUrl) return '';
@@ -192,6 +194,17 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
       emergencyPlayerIdsKey === '' ? [] : emergencyPlayerIdsRef.current,
     );
   }, [isAuthorized, emergencyPlayerIdsKey]);
+
+  useEffect(() => {
+    if (!isAuthorized) {
+      setCurrentJoinCode(undefined);
+      return;
+    }
+    return subscribeAdminInviteConfig(
+      invite => setCurrentJoinCode(invite?.currentJoinCode),
+      err => console.error('Error subscribing admin invite config:', err),
+    );
+  }, [isAuthorized]);
 
   useEffect(() => {
     if (!isAuthorized || !config.gameSessionId) return;
@@ -967,7 +980,7 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
 
   const handleCopyInviteMessage = async () => {
     if (!inviteUrl) return;
-    const joinCodeLine = config.currentJoinCode ? `\n招待コード: ${config.currentJoinCode}` : '';
+    const joinCodeLine = currentJoinCode ? `\n招待コード: ${currentJoinCode}` : '';
     const msg = `🚆【鉄道鬼ごっこ】ゲームに参加しよう！\nインストール不要！以下のURLを開き、お好きなユーザーIDとパスワードで参加してね：\n${inviteUrl}${joinCodeLine}`;
     try {
       await navigator.clipboard.writeText(msg);
@@ -1021,6 +1034,7 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
     liveCompletions,
     copiedLink,
     copiedText,
+    currentJoinCode,
     showQrModal,
     setShowQrModal,
     isRotatingJoinCode,

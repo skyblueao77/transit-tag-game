@@ -108,11 +108,10 @@ describe('location visibility rules', () => {
     }, { globalRevealUntil: now + 10_000 }), { mode: 'HIDDEN' });
   });
 
-  test('individual snapshot uses exposed coordinates and expires exactly at deadline', () => {
-    assert.deepEqual(resolve(), {
-      mode: 'INDIVIDUAL_SNAPSHOT', latitude: 35.2, longitude: 139.2, expiresAt: now + 10_000,
-    });
-    assert.deepEqual(resolve({ exposedLocation: { latitude: 35.2, longitude: 139.2, expiresAt: now } }), { mode: 'HIDDEN' });
+  test('missing or INDIVIDUAL revealScope is hidden even within snapshot expiry', () => {
+    assert.deepEqual(resolve(), { mode: 'HIDDEN' });
+    assert.deepEqual(resolve({ exposedLocation: { latitude: 35.2, longitude: 139.2, expiresAt: now + 10_000, revealScope: 'INDIVIDUAL' } }), { mode: 'HIDDEN' });
+    assert.deepEqual(resolve({ exposedLocation: { latitude: 35.2, longitude: 139.2, expiresAt: now, revealScope: 'GLOBAL' } }, { globalRevealUntil: now + 10_000 }), { mode: 'HIDDEN' });
   });
 
   test('public reveal is denied outside active public phases', () => {
@@ -123,12 +122,18 @@ describe('location visibility rules', () => {
         teamBRevealUntil: now + 10_000,
       }), { mode: 'HIDDEN' });
     }
-    assert.equal(resolve({}, { phase: 'DAY2_ACTIVE' }).mode, 'INDIVIDUAL_SNAPSHOT');
+    assert.equal(resolve({
+      exposedLocation: { ...basePlayer.exposedLocation, revealScope: 'GLOBAL' },
+    }, { phase: 'DAY2_ACTIVE', globalRevealUntil: now + 10_000 }).mode, 'GLOBAL_SNAPSHOT');
   });
 
   test('zero latitude and longitude are valid coordinates', () => {
-    assert.deepEqual(resolve({ privateLatitude: 0, privateLongitude: 0, exposedLocation: { latitude: 0, longitude: 0, expiresAt: now + 10_000 } }), {
-      mode: 'INDIVIDUAL_SNAPSHOT', latitude: 0, longitude: 0, expiresAt: now + 10_000,
+    assert.deepEqual(resolve({
+      privateLatitude: 0,
+      privateLongitude: 0,
+      exposedLocation: { latitude: 0, longitude: 0, expiresAt: now + 10_000, revealScope: 'GLOBAL' },
+    }, { globalRevealUntil: now + 10_000 }), {
+      mode: 'GLOBAL_SNAPSHOT', latitude: 0, longitude: 0, expiresAt: now + 10_000,
     });
   });
 

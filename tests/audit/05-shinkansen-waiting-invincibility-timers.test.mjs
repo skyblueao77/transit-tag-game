@@ -18,6 +18,7 @@ import {
 } from '../../src/infrastructure/firebase/serverClock.ts';
 import {
   RulePermissionError,
+  SERVER_TIMESTAMP_SENTINEL,
   createActiveParticipantDb,
   incrementSentinel,
 } from './helpers/rulesContractHarness.mjs';
@@ -31,37 +32,43 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     const { db, sessionId } = createActiveParticipantDb();
     db.seed('users/r1', {
       id: 'r1', name: 'Runner 1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 1,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/r1', {
+      id: 'r1', team: 'A', gameSessionId: sessionId, invincibleCards: 1,
     });
     const rAuth = { uid: 'r1', signInProvider: 'password' };
 
     db.commitBatch([{
       type: 'update',
-      path: 'users/r1',
+      path: 'teamStates/A/players/r1',
       data: { shinkansenStartTime: db.serverNowMs, shinkansenSegmentCount: 0 },
     }], rAuth);
 
-    db.commitBatch([{ type: 'update', path: 'users/r1', data: { shinkansenSegmentCount: incrementSentinel(1) } }], rAuth);
-    db.commitBatch([{ type: 'update', path: 'users/r1', data: { shinkansenSegmentCount: incrementSentinel(1) } }], rAuth);
-    assert.equal(db.rawGet('users/r1').shinkansenSegmentCount, 2);
+    db.commitBatch([{ type: 'update', path: 'teamStates/A/players/r1', data: { shinkansenSegmentCount: incrementSentinel(1) } }], rAuth);
+    db.commitBatch([{ type: 'update', path: 'teamStates/A/players/r1', data: { shinkansenSegmentCount: incrementSentinel(1) } }], rAuth);
+    assert.equal(db.rawGet('teamStates/A/players/r1').shinkansenSegmentCount, 2);
 
     db.commitBatch([
-      { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: db.serverNowMs + 3_600_000, shinkansenStartTime: null } },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'w1', timestamp: db.serverNowMs, message: 'wait', type: 'SYSTEM' }] } },
+      { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: db.serverNowMs + 3_600_000 } },
+      { type: 'update', path: 'teamStates/A/players/r1', data: { shinkansenStartTime: null } },
+      { type: 'set', path: 'gameLogs/w1', data: { id: 'w1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'wait', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'w1' } },
     ], rAuth);
 
     db.advanceServerTime(3_600_000);
     db.commitBatch([
-      { type: 'update', path: 'users/r1', data: { status: 'ACTIVE', waitingUntil: 0, shinkansenStartTime: null } },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'w2', timestamp: db.serverNowMs, message: 'resume', type: 'SYSTEM' }, ...db.rawGet('game_config/current').logs] } },
+      { type: 'update', path: 'users/r1', data: { status: 'ACTIVE', waitingUntil: 0 } },
+      { type: 'set', path: 'gameLogs/w2', data: { id: 'w2', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'resume', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'w2' } },
     ], rAuth);
 
     db.commitBatch([{
       type: 'update',
-      path: 'users/r1',
+      path: 'teamStates/A/players/r1',
       data: { shinkansenStartTime: db.serverNowMs, shinkansenSegmentCount: 0 },
     }], rAuth);
-    assert.equal(db.rawGet('users/r1').shinkansenSegmentCount, 0);
+    assert.equal(db.rawGet('teamStates/A/players/r1').shinkansenSegmentCount, 0);
   });
 
   test('Shinkansen 60s cancel fails after 60s or after +1 segment increment', () => {
@@ -69,7 +76,10 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     const startMs = db.serverNowMs;
     db.seed('users/r1', {
       id: 'r1', name: 'Runner 1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/r1', {
+      id: 'r1', team: 'A', gameSessionId: sessionId, invincibleCards: 0,
       shinkansenStartTime: startMs, shinkansenSegmentCount: 0,
     });
     const rAuth = { uid: 'r1', signInProvider: 'password' };
@@ -77,20 +87,20 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     db.advanceServerTime(30_000);
     db.commitBatch([{
       type: 'update',
-      path: 'users/r1',
+      path: 'teamStates/A/players/r1',
       data: { shinkansenStartTime: null, shinkansenSegmentCount: 0 },
     }], rAuth);
 
     db.commitBatch([{
       type: 'update',
-      path: 'users/r1',
+      path: 'teamStates/A/players/r1',
       data: { shinkansenStartTime: db.serverNowMs, shinkansenSegmentCount: 0 },
     }], rAuth);
     db.advanceServerTime(61_000);
     assert.throws(() => {
       db.commitBatch([{
         type: 'update',
-        path: 'users/r1',
+        path: 'teamStates/A/players/r1',
         data: { shinkansenStartTime: null, shinkansenSegmentCount: 0 },
       }], rAuth);
     }, RulePermissionError);
@@ -137,11 +147,17 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     const { db, sessionId } = createActiveParticipantDb();
     db.seed('users/r1', {
       id: 'r1', name: 'Runner 1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 2,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/r1', {
+      id: 'r1', team: 'A', gameSessionId: sessionId, shinkansenStartTime: db.serverNowMs - 60_000, shinkansenSegmentCount: 0, invincibleCards: 2,
     });
     db.seed('users/r2', {
       id: 'r2', name: 'Runner 2', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 2,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/r2', {
+      id: 'r2', team: 'A', gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 2,
     });
     const rAuth = { uid: 'r1', signInProvider: 'password' };
     const r2Auth = { uid: 'r2', signInProvider: 'password' };
@@ -153,12 +169,14 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
       assert.equal(syncedNow, db.serverNowMs);
 
       const waitRes = startManualWaiting({
-        status: 'ACTIVE', role: 'RUNNER', phase: 'DAY1_ACTIVE', now: syncedNow, shinkansenWaitDurationMs: 60 * 60_000,
+        status: 'ACTIVE', role: 'RUNNER', phase: 'DAY1_ACTIVE', shinkansenStartTime: syncedNow - 60_000, now: syncedNow, shinkansenWaitDurationMs: 60 * 60_000,
       });
       assert.equal(waitRes.allowed, true);
       db.commitBatch([
-        { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: waitRes.waitingUntil, shinkansenStartTime: null } },
-        { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'l', timestamp: syncedNow, message: 'w', type: 'SYSTEM' }] } },
+        { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: waitRes.waitingUntil } },
+        { type: 'update', path: 'teamStates/A/players/r1', data: { shinkansenStartTime: null } },
+        { type: 'set', path: 'gameLogs/l', data: { id: 'l', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'w', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'l' } },
       ], rAuth);
       assert.equal(db.rawGet('users/r1').status, 'WAITING');
 
@@ -167,10 +185,12 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
       });
       assert.equal(invRes.allowed, true);
       db.commitBatch([
-        { type: 'update', path: 'users/r2', data: { invincibleCards: 1, invincibleUntil: invRes.invincibleUntil } },
-        { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'l2', timestamp: syncedNow, message: 'inv', type: 'SYSTEM' }, ...db.rawGet('game_config/current').logs] } },
+        { type: 'update', path: 'teamStates/A/players/r2', data: { invincibleCards: 1 } },
+        { type: 'update', path: 'users/r2', data: { invincibleUntil: invRes.invincibleUntil } },
+        { type: 'set', path: 'gameLogs/l2', data: { id: 'l2', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'inv', type: 'SYSTEM', actorUid: 'r2' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'l2' } },
       ], r2Auth);
-      assert.equal(db.rawGet('users/r2').invincibleCards, 1);
+      assert.equal(db.rawGet('teamStates/A/players/r2').invincibleCards, 1);
     } finally {
       resetServerClockForTest();
     }
@@ -183,19 +203,25 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
       });
       db.seed('users/r1', {
         id: 'r1', name: 'Runner 1', role: 'RUNNER', team: 'A', color: '#ef4444',
-        score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+        score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+      });
+      db.seed('teamStates/A/players/r1', {
+        id: 'r1', team: 'A', gameSessionId: sessionId, shinkansenStartTime: db.serverNowMs - 60_000, shinkansenSegmentCount: 0, invincibleCards: 0,
       });
       const res = startManualWaiting({
         status: 'ACTIVE',
         role: 'RUNNER',
         phase: 'DAY1_ACTIVE',
+        shinkansenStartTime: db.serverNowMs - 60_000,
         now: db.serverNowMs,
         shinkansenWaitDurationMs: postMinutes * 60_000,
       });
       assert.equal(res.allowed, true);
       db.commitBatch([
-        { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: res.waitingUntil, shinkansenStartTime: null } },
-        { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'lw', timestamp: db.serverNowMs, message: 'wait', type: 'SYSTEM' }] } },
+        { type: 'update', path: 'users/r1', data: { status: 'WAITING', waitingUntil: res.waitingUntil } },
+        { type: 'update', path: 'teamStates/A/players/r1', data: { shinkansenStartTime: null } },
+        { type: 'set', path: 'gameLogs/lw', data: { id: 'lw', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'wait', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'lw' } },
       ], { uid: 'r1', signInProvider: 'password' });
       assert.equal(db.rawGet('users/r1').status, 'WAITING');
     });
@@ -263,30 +289,39 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     const { db, sessionId } = createActiveParticipantDb();
     db.seed('users/r1', {
       id: 'r1', name: 'Runner 1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 2,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+    });
+    db.seed('teamStates/A/players/r1', {
+      id: 'r1', team: 'A', gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 2,
     });
     const rAuth = { uid: 'r1', signInProvider: 'password' };
 
     const act1 = activateInvincibility({ role: 'RUNNER', invincibleCards: 2, invincibleUntil: 0, phase: 'DAY1_ACTIVE', now: db.serverNowMs });
     assert.equal(act1.allowed, true);
     db.commitBatch([
-      { type: 'update', path: 'users/r1', data: { invincibleCards: 1, invincibleUntil: act1.invincibleUntil } },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'i1', timestamp: db.serverNowMs, message: 'Inv 1', type: 'SYSTEM' }] } },
+      { type: 'update', path: 'teamStates/A/players/r1', data: { invincibleCards: 1 } },
+      { type: 'update', path: 'users/r1', data: { invincibleUntil: act1.invincibleUntil } },
+      { type: 'set', path: 'gameLogs/i1', data: { id: 'i1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Inv 1', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'i1' } },
     ], rAuth);
 
     assert.throws(() => {
       db.commitBatch([
-        { type: 'update', path: 'users/r1', data: { invincibleCards: 0, invincibleUntil: db.serverNowMs + 1_800_000 } },
-        { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'i2', timestamp: db.serverNowMs, message: 'Inv 2', type: 'SYSTEM' }, ...db.rawGet('game_config/current').logs] } },
+        { type: 'update', path: 'teamStates/A/players/r1', data: { invincibleCards: 0 } },
+        { type: 'update', path: 'users/r1', data: { invincibleUntil: db.serverNowMs + 1_800_000 } },
+        { type: 'set', path: 'gameLogs/i2', data: { id: 'i2', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Inv 2', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+        { type: 'update', path: 'game_config/current', data: { lastLogId: 'i2' } },
       ], rAuth);
     }, RulePermissionError);
 
     db.advanceServerTime(1_800_000);
     db.commitBatch([
-      { type: 'update', path: 'users/r1', data: { invincibleCards: 0, invincibleUntil: db.serverNowMs + 1_800_000 } },
-      { type: 'update', path: 'game_config/current', data: { logs: [{ id: 'i3', timestamp: db.serverNowMs, message: 'Inv 3', type: 'SYSTEM' }, ...db.rawGet('game_config/current').logs] } },
+      { type: 'update', path: 'teamStates/A/players/r1', data: { invincibleCards: 0 } },
+      { type: 'update', path: 'users/r1', data: { invincibleUntil: db.serverNowMs + 1_800_000 } },
+      { type: 'set', path: 'gameLogs/i3', data: { id: 'i3', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Inv 3', type: 'SYSTEM', actorUid: 'r1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastLogId: 'i3' } },
     ], rAuth);
-    assert.equal(db.rawGet('users/r1').invincibleCards, 0);
+    assert.equal(db.rawGet('teamStates/A/players/r1').invincibleCards, 0);
   });
 
   test('serverClock calibration tracks confirmed server timestamps and resets cleanly', () => {

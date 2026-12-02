@@ -28,6 +28,7 @@ export type WaitingRejectionReason =
   | 'PHASE'
   | 'WRONG_ROLE'
   | 'INVALID_WAITING_STATE'
+  | 'NOT_RIDING_SHINKANSEN'
   | 'INVALID_SHINKANSEN_START'
   | 'SHINKANSEN_LIMIT_NOT_REACHED'
   | 'NOT_WAITING'
@@ -125,6 +126,11 @@ export function startManualWaiting(
     return { allowed: false, reason: 'INVALID_PHASE' };
   }
   if (!validActivePhase(input.phase)) return { allowed: false, reason: 'PHASE' };
+  if (typeof input.shinkansenStartTime !== 'number'
+    || !Number.isFinite(input.shinkansenStartTime)
+    || input.shinkansenStartTime <= 0) {
+    return { allowed: false, reason: 'NOT_RIDING_SHINKANSEN' };
+  }
 
   const durationMs = customDurationMs ?? input.shinkansenWaitDurationMs;
   const result = waitingResult('MANUAL', input.now, durationMs);

@@ -12,16 +12,6 @@ async function clearFirestore() {
   });
 }
 
-async function createAuthUser() {
-  const res = await fetch(`${authBase}/accounts:signUp?key=demo-key`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ returnSecureToken: true }),
-  });
-  assert.equal(res.ok, true, `Auth user creation failed: ${res.status}`);
-  return res.json();
-}
-
 function fields(values) {
   return {
     fields: Object.fromEntries(
@@ -91,13 +81,46 @@ async function createPasswordAuthUser(emailPrefix) {
   return res.json();
 }
 
+function docName(docPath) {
+  return `projects/${projectId}/databases/(default)/documents/${docPath}`;
+}
+
+function gameLogWrite(logId, { gameSessionId = CURRENT_SESSION_ID, message, type = 'SYSTEM', actorUid }) {
+  return {
+    update: {
+      name: docName(`gameLogs/${logId}`),
+      fields: fields({
+        id: logId,
+        gameSessionId,
+        message,
+        type,
+        ...(actorUid ? { actorUid } : {}),
+      }).fields,
+    },
+    updateTransforms: [{ fieldPath: 'timestamp', setToServerValue: 'REQUEST_TIME' }],
+    currentDocument: { exists: false },
+  };
+}
+
+async function seedUserAndTeamState(uid, userData, teamStateExtras = {}) {
+  await seed(`users/${uid}`, userData);
+  await seed(`teamStates/${userData.team}/players/${uid}`, {
+    id: uid,
+    team: userData.team,
+    gameSessionId: userData.gameSessionId ?? CURRENT_SESSION_ID,
+    shinkansenSegmentCount: 0,
+    invincibleCards: 0,
+    ...teamStateExtras,
+  });
+}
+
 describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
   beforeEach(async () => {
     await clearFirestore();
   });
 
   test('P0-2 Reproduction: 30-minute invincibility card activation payload', async () => {
-    const user = await createAuthUser();
+    const user = await createPasswordAuthUser('p0_2_runner');
     const now = Date.now();
     const invincibilityDuration = 30 * 60 * 1000; // 30 minutes in domain (time.ts)
     const invincibleUntil = now + invincibilityDuration;
@@ -115,58 +138,54 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       teamBRole: 'ONI',
       teamAScore: 100,
       teamBScore: 50,
-      logs: [],
-    }, user.idToken);
-
-    // Setup active runner with 1 card
-    await seed(`users/${user.localId}`, {
-      id: user.localId,
-      gameSessionId: CURRENT_SESSION_ID,
-      name: 'Runner 1',
-      team: 'A',
-      role: 'RUNNER',
-      color: '#ef4444',
-      status: 'ACTIVE',
-      score: 50,
-      invincibleCards: 1,
-      invincibleUntil: 0,
-      waitingUntil: 0,
     });
+
+    // Setup active runner with 1 card in teamStates
+    await seedUserAndTeamState(
+      user.localId,
+      {
+        id: user.localId,
+        gameSessionId: CURRENT_SESSION_ID,
+        name: 'Runner 1',
+        team: 'A',
+        role: 'RUNNER',
+        color: '#ef4444',
+        status: 'ACTIVE',
+        score: 50,
+        invincibleUntil: 0,
+        waitingUntil: 0,
+      },
+      { invincibleCards: 1 },
+    );
 
     // Payload sent by clientInvincibilityGateway.activate:
-    // Decrement invincibleCards from 1 to 0, set invincibleUntil to now + 30 min
-    const patchPayload = {
-      id: user.localId,
-      gameSessionId: CURRENT_SESSION_ID,
-      name: 'Runner 1',
-      team: 'A',
-      role: 'RUNNER',
-      color: '#ef4444',
-      status: 'ACTIVE',
-      score: 50,
-      invincibleCards: 0,
-      invincibleUntil: invincibleUntil,
-      waitingUntil: 0,
-    };
-
-    const res = await fetch(`${firestoreBase}/users/${user.localId}`, {
-      method: 'PATCH',
-      headers: {
-        Authorization: `Bearer ${user.idToken}`,
-        'Content-Type': 'application/json',
+    // Decrement invincibleCards from 1 to 0 on teamStates, set invincibleUntil to now + 30 min on users
+    const res = await commitBatch([
+      {
+        update: {
+          name: docName(`teamStates/A/players/${user.localId}`),
+          fields: fields({ invincibleCards: 0 }).fields,
+        },
+        updateMask: { fieldPaths: ['invincibleCards'] },
       },
-      body: JSON.stringify(fields(patchPayload)),
-    });
+      {
+        update: {
+          name: docName(`users/${user.localId}`),
+          fields: fields({ invincibleUntil }).fields,
+        },
+        updateMask: { fieldPaths: ['invincibleUntil'] },
+      },
+    ], user.idToken);
 
     console.log('[P0-2 Test] Invincibility activation response status:', res.status);
     assert.equal(res.status, 200, '30-minute invincibility activation MUST succeed with 200');
   });
 
   test('P0-1 Reproduction: Full capture transaction payload from clientCaptureGateway', async () => {
-    const captor = await createAuthUser(); // Team B (ONI)
-    const teammate = await createAuthUser(); // Team B (ONI teammate)
-    const target = await createAuthUser(); // Team A (RUNNER target)
-    const otherRunner = await createAuthUser(); // Team A (RUNNER other)
+    const captor = await createPasswordAuthUser('p0_1_captor'); // Team B (ONI)
+    const teammate = await createPasswordAuthUser('p0_1_mate'); // Team B (ONI teammate)
+    const target = await createPasswordAuthUser('p0_1_target'); // Team A (RUNNER target)
+    const otherRunner = await createPasswordAuthUser('p0_1_other'); // Team A (RUNNER other)
     const now = Date.now();
 
     // 1. Setup game_config
@@ -182,80 +201,78 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       teamBRole: 'ONI',
       teamAScore: 100,
       teamBScore: 50,
-      logs: [],
     });
 
-    // 2. Setup 4 players
-    await seed(`users/${captor.localId}`, {
+    // 2. Setup 4 players across users & teamStates
+    await seedUserAndTeamState(captor.localId, {
       id: captor.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Captor B1', team: 'B', role: 'ONI',
-      color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleCards: 0, invincibleUntil: 0, waitingUntil: 0,
+      color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleUntil: 0, waitingUntil: 0,
     });
-
-    await seed(`users/${teammate.localId}`, {
+    await seedUserAndTeamState(teammate.localId, {
       id: teammate.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Teammate B2', team: 'B', role: 'ONI',
-      color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleCards: 0, invincibleUntil: 0, waitingUntil: 0,
+      color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleUntil: 0, waitingUntil: 0,
     });
-
-    await seed(`users/${target.localId}`, {
-      id: target.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Target A1', team: 'A', role: 'RUNNER',
-      color: '#ef4444', status: 'ACTIVE', score: 30, invincibleCards: 1, invincibleUntil: 0, waitingUntil: 0,
-    });
-
-    await seed(`users/${otherRunner.localId}`, {
+    await seedUserAndTeamState(
+      target.localId,
+      {
+        id: target.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Target A1', team: 'A', role: 'RUNNER',
+        color: '#ef4444', status: 'ACTIVE', score: 30, invincibleUntil: 0, waitingUntil: 0,
+      },
+      { invincibleCards: 1 },
+    );
+    await seedUserAndTeamState(otherRunner.localId, {
       id: otherRunner.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Other A2', team: 'A', role: 'RUNNER',
-      color: '#ef4444', status: 'WAITING', score: 20, invincibleCards: 0, invincibleUntil: 0, waitingUntil: now + 600000,
+      color: '#ef4444', status: 'WAITING', score: 20, invincibleUntil: 0, waitingUntil: now + 600000,
     });
 
     // 3. The REAL clientCaptureGateway batch payload:
     const waitingUntil = now + 30 * 60 * 1000;
     const captureWrites = [
+      gameLogWrite('log_cap_1', { message: 'Team B が捕獲成功！', type: 'CAPTURE', actorUid: captor.localId }),
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/game_config/current`,
+          name: docName('game_config/current'),
           fields: fields({
-            gameSessionId: CURRENT_SESSION_ID, sessionStartedAt: now - 3600000, sessionSchemaVersion: 2,
-            gameStatus: 'DAY1_ACTIVE', day: 1, missionMode: 'SAME', isGameOver: false,
-            teamARole: 'ONI', teamBRole: 'RUNNER', teamAScore: 100, teamBScore: 100,
-            nextRevealTime: waitingUntil, lastCaptureTargetId: target.localId,
-            logs: [{ id: 'log_cap_1', timestamp: now, message: 'Team B が捕獲成功！', type: 'CAPTURE' }],
+            teamARole: 'ONI',
+            teamBRole: 'RUNNER',
+            teamBScore: 100,
+            nextRevealTime: waitingUntil,
+            lastCaptureTargetId: target.localId,
+            lastCaptureEventId: 'evt_cap_1',
+            lastLogId: 'log_cap_1',
           }).fields,
+        },
+        updateMask: {
+          fieldPaths: ['teamARole', 'teamBRole', 'teamBScore', 'nextRevealTime', 'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId'],
         },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${captor.localId}`,
-          fields: fields({
-            id: captor.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Captor B1', team: 'B', role: 'ONI',
-            color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleCards: 1, invincibleUntil: 0, waitingUntil: 0,
-          }).fields,
+          name: docName(`teamStates/B/players/${captor.localId}`),
+          fields: fields({ invincibleCards: 1 }).fields,
         },
+        updateMask: { fieldPaths: ['invincibleCards'] },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${teammate.localId}`,
-          fields: fields({
-            id: teammate.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Teammate B2', team: 'B', role: 'ONI',
-            color: '#3b82f6', status: 'ACTIVE', score: 0, invincibleCards: 1, invincibleUntil: 0, waitingUntil: 0,
-          }).fields,
+          name: docName(`teamStates/B/players/${teammate.localId}`),
+          fields: fields({ invincibleCards: 1 }).fields,
         },
+        updateMask: { fieldPaths: ['invincibleCards'] },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${target.localId}`,
-          fields: fields({
-            id: target.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Target A1', team: 'A', role: 'RUNNER',
-            color: '#ef4444', status: 'WAITING', score: 30, invincibleCards: 1, invincibleUntil: 0, waitingUntil: waitingUntil,
-          }).fields,
+          name: docName(`users/${target.localId}`),
+          fields: fields({ status: 'WAITING', waitingUntil, invincibleUntil: 0 }).fields,
         },
+        updateMask: { fieldPaths: ['status', 'waitingUntil', 'invincibleUntil'] },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${otherRunner.localId}`,
-          fields: fields({
-            id: otherRunner.localId, gameSessionId: CURRENT_SESSION_ID, name: 'Other A2', team: 'A', role: 'RUNNER',
-            color: '#ef4444', status: 'WAITING', score: 20, invincibleCards: 0, invincibleUntil: 0, waitingUntil: waitingUntil,
-          }).fields,
+          name: docName(`users/${otherRunner.localId}`),
+          fields: fields({ status: 'WAITING', waitingUntil, invincibleUntil: 0 }).fields,
         },
+        updateMask: { fieldPaths: ['status', 'waitingUntil', 'invincibleUntil'] },
       },
     ];
 
@@ -276,16 +293,18 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       sessionSchemaVersion: 2,
       gameStatus: 'PRE_GAME',
       registrationOpen: true,
-      currentJoinCode: validJoinCode,
       day: 1,
       missionMode: 'DIFFERENT',
       teamARole: 'RUNNER',
       teamBRole: 'ONI',
       teamAScore: 0,
       teamBScore: 0,
-      logs: [],
     });
-
+    await seed('admin_config/invite', {
+      currentJoinCode: validJoinCode,
+      gameSessionId: CURRENT_SESSION_ID,
+      updatedAt: now,
+    });
     await seed(`joinCodes/${validJoinCode}`, {
       code: validJoinCode,
       gameSessionId: CURRENT_SESSION_ID,
@@ -293,32 +312,52 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       createdAt: now,
     });
 
-    const invalidBatchRes = await commitBatch([
+    const buildSignupBatch = (uid, name, joinCode) => [
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${invalidPlayer.localId}`,
+          name: docName(`playerRegistrations/${uid}`),
+          fields: fields({ uid, gameSessionId: CURRENT_SESSION_ID, joinCode }).fields,
+        },
+        updateTransforms: [{ fieldPath: 'registeredAt', setToServerValue: 'REQUEST_TIME' }],
+        currentDocument: { exists: false },
+      },
+      {
+        update: {
+          name: docName(`users/${uid}`),
           fields: fields({
-            id: invalidPlayer.localId,
-            name: '侵入テスト',
+            id: uid,
+            name,
             role: 'RUNNER',
             team: 'A',
             color: '#ef4444',
             score: 0,
             status: 'ACTIVE',
             gameSessionId: CURRENT_SESSION_ID,
-            invincibleCards: 0,
-            joinCode: 'wrongcodewrongcodewrongcodewrong',
           }).fields,
         },
         currentDocument: { exists: false },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/privateLocations/${invalidPlayer.localId}`,
+          name: docName(`teamStates/A/players/${uid}`),
+          fields: fields({
+            id: uid,
+            team: 'A',
+            gameSessionId: CURRENT_SESSION_ID,
+            shinkansenSegmentCount: 0,
+            invincibleCards: 0,
+          }).fields,
+        },
+        currentDocument: { exists: false },
+      },
+      {
+        update: {
+          name: docName(`privateLocations/${uid}`),
           fields: fields({
             gameSessionId: CURRENT_SESSION_ID,
             latitude: 35.6812,
             longitude: 139.7671,
+            expiresAt: new Date(now + 48 * 3600_000),
           }).fields,
         },
         updateTransforms: [
@@ -326,50 +365,25 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
         ],
         currentDocument: { exists: false },
       },
-    ], invalidPlayer.idToken);
+    ];
+
+    const invalidBatchRes = await commitBatch(
+      buildSignupBatch(invalidPlayer.localId, '侵入テスト', 'wrongcodewrongcodewrongcodewrong'),
+      invalidPlayer.idToken,
+    );
     assert.equal(invalidBatchRes.status, 403, 'Signup with wrong joinCode MUST be rejected with 403');
 
-    const validBatchRes = await commitBatch([
-      {
-        update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${validPlayer.localId}`,
-          fields: fields({
-            id: validPlayer.localId,
-            name: '正規参加者',
-            role: 'RUNNER',
-            team: 'A',
-            color: '#ef4444',
-            score: 0,
-            status: 'ACTIVE',
-            gameSessionId: CURRENT_SESSION_ID,
-            invincibleCards: 0,
-            joinCode: validJoinCode,
-          }).fields,
-        },
-        currentDocument: { exists: false },
-      },
-      {
-        update: {
-          name: `projects/${projectId}/databases/(default)/documents/privateLocations/${validPlayer.localId}`,
-          fields: fields({
-            gameSessionId: CURRENT_SESSION_ID,
-            latitude: 35.6812,
-            longitude: 139.7671,
-          }).fields,
-        },
-        updateTransforms: [
-          { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
-        ],
-        currentDocument: { exists: false },
-      },
-    ], validPlayer.idToken);
+    const validBatchRes = await commitBatch(
+      buildSignupBatch(validPlayer.localId, '正規参加者', validJoinCode),
+      validPlayer.idToken,
+    );
     if (validBatchRes.status !== 200) {
       console.error('[Phase 4 Signup Test] failure:', await validBatchRes.text());
     }
     assert.equal(validBatchRes.status, 200, 'Signup with valid joinCode MUST succeed with 200');
   });
 
-  test('Phase 4 Integration: Admin Master Reset batch rotates joinCode, resets users, and deletes private/exposed/projection/completion docs', async () => {
+  test('Phase 4 Integration: Admin Master Reset batch rotates joinCode, resets users/teamStates, writes gameLogs, and deletes transient docs', async () => {
     const adminUser = await createPasswordAuthUser('admin_reset');
     const playerUser = await createPasswordAuthUser('player_reset');
     const now = Date.now();
@@ -385,7 +399,6 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       gameSessionId: CURRENT_SESSION_ID,
       sessionStartedAt: now - 3600000,
       sessionSchemaVersion: 2,
-      currentJoinCode: oldJoinCode,
       registrationOpen: false,
       gameStatus: 'GAME_OVER',
       day: 2,
@@ -393,7 +406,11 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       teamBRole: 'RUNNER',
       teamAScore: 120,
       teamBScore: 80,
-      logs: [],
+    });
+    await seed('admin_config/invite', {
+      currentJoinCode: oldJoinCode,
+      gameSessionId: CURRENT_SESSION_ID,
+      updatedAt: now - 3600000,
     });
     await seed(`joinCodes/${oldJoinCode}`, {
       code: oldJoinCode,
@@ -401,24 +418,28 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       active: true,
       createdAt: now - 3600000,
     });
-    await seed(`users/${playerUser.localId}`, {
-      id: playerUser.localId,
-      gameSessionId: CURRENT_SESSION_ID,
-      name: 'Player One',
-      team: 'A',
-      role: 'ONI',
-      color: '#ef4444',
-      status: 'CAPTURED',
-      score: 50,
-      invincibleCards: 2,
-      invincibleUntil: 0,
-      waitingUntil: 0,
-    });
+    await seedUserAndTeamState(
+      playerUser.localId,
+      {
+        id: playerUser.localId,
+        gameSessionId: CURRENT_SESSION_ID,
+        name: 'Player One',
+        team: 'A',
+        role: 'ONI',
+        color: '#ef4444',
+        status: 'CAPTURED',
+        score: 50,
+        invincibleUntil: 0,
+        waitingUntil: 0,
+      },
+      { invincibleCards: 2, shinkansenSegmentCount: 3, lastStation: '東京' },
+    );
     await seed(`privateLocations/${playerUser.localId}`, {
       gameSessionId: CURRENT_SESSION_ID,
       latitude: 35.68,
       longitude: 139.76,
       updatedAt: new Date(now - 5000),
+      expiresAt: new Date(now + 48 * 3600_000),
     });
     await seed(`exposedLocations/${playerUser.localId}`, {
       gameSessionId: CURRENT_SESSION_ID,
@@ -451,29 +472,42 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
     });
 
     const resetBatchWrites = [
+      gameLogWrite('log_reset_1', { gameSessionId: nextSessionId, message: 'リセット実行', type: 'SYSTEM', actorUid: adminUser.localId }),
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/game_config/current`,
+          name: docName('game_config/current'),
           fields: fields({
             gameSessionId: nextSessionId,
             sessionStartedAt: now,
             sessionSchemaVersion: 2,
-            currentJoinCode: newJoinCode,
             registrationOpen: true,
             gameStatus: 'PRE_GAME',
             day: 1,
+            missionMode: 'DIFFERENT',
+            isGameOver: false,
             teamARole: 'RUNNER',
             teamBRole: 'ONI',
             teamAScore: 0,
             teamBScore: 0,
             lastCaptureTargetId: null,
-            logs: [{ id: 'log_reset_1', timestamp: now, message: 'リセット実行', type: 'SYSTEM' }],
+            lastCaptureEventId: null,
+            lastLogId: 'log_reset_1',
           }).fields,
         },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/joinCodes/${oldJoinCode}`,
+          name: docName('admin_config/invite'),
+          fields: fields({
+            currentJoinCode: newJoinCode,
+            gameSessionId: nextSessionId,
+            updatedAt: now,
+          }).fields,
+        },
+      },
+      {
+        update: {
+          name: docName(`joinCodes/${oldJoinCode}`),
           fields: fields({
             code: oldJoinCode,
             gameSessionId: CURRENT_SESSION_ID,
@@ -484,7 +518,7 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/joinCodes/${newJoinCode}`,
+          name: docName(`joinCodes/${newJoinCode}`),
           fields: fields({
             code: newJoinCode,
             gameSessionId: nextSessionId,
@@ -495,7 +529,7 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${playerUser.localId}`,
+          name: docName(`users/${playerUser.localId}`),
           fields: fields({
             id: playerUser.localId,
             gameSessionId: nextSessionId,
@@ -505,19 +539,32 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
             color: '#ef4444',
             status: 'ACTIVE',
             score: 0,
-            invincibleCards: 0,
             invincibleUntil: 0,
             waitingUntil: 0,
           }).fields,
         },
       },
-      { delete: `projects/${projectId}/databases/(default)/documents/privateLocations/${playerUser.localId}` },
-      { delete: `projects/${projectId}/databases/(default)/documents/exposedLocations/${playerUser.localId}` },
-      { delete: `projects/${projectId}/databases/(default)/documents/emergencyLocationProjections/${playerUser.localId}` },
-      { delete: `projects/${projectId}/databases/(default)/documents/missionCompletions/A_${CURRENT_SESSION_ID}_m1` },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/admins/${adminUser.localId}/resetReceipts/reset_req_1`,
+          name: docName(`teamStates/A/players/${playerUser.localId}`),
+          fields: fields({
+            id: playerUser.localId,
+            team: 'A',
+            gameSessionId: nextSessionId,
+            lastStation: '',
+            shinkansenStartTime: null,
+            shinkansenSegmentCount: 0,
+            invincibleCards: 0,
+          }).fields,
+        },
+      },
+      { delete: docName(`privateLocations/${playerUser.localId}`) },
+      { delete: docName(`exposedLocations/${playerUser.localId}`) },
+      { delete: docName(`emergencyLocationProjections/${playerUser.localId}`) },
+      { delete: docName(`missionCompletions/A_${CURRENT_SESSION_ID}_m1`) },
+      {
+        update: {
+          name: docName(`admins/${adminUser.localId}/resetReceipts/reset_req_1`),
           fields: fields({
             requestId: 'reset_req_1',
             expectedSessionId: CURRENT_SESSION_ID,
@@ -556,9 +603,8 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       teamAScore: 0,
       teamBScore: 50,
       lastCaptureTargetId: target.localId,
-      logs: [],
     });
-    await seed(`users/${captor.localId}`, {
+    await seedUserAndTeamState(captor.localId, {
       id: captor.localId,
       gameSessionId: CURRENT_SESSION_ID,
       name: 'Oni Captor',
@@ -567,11 +613,10 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       color: '#3b82f6',
       status: 'ACTIVE',
       score: 0,
-      invincibleCards: 0,
       invincibleUntil: 0,
       waitingUntil: 0,
     });
-    await seed(`users/${target.localId}`, {
+    await seedUserAndTeamState(target.localId, {
       id: target.localId,
       gameSessionId: CURRENT_SESSION_ID,
       name: 'Target Runner',
@@ -580,7 +625,6 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       color: '#ef4444',
       status: 'CAPTURED',
       score: 0,
-      invincibleCards: 0,
       invincibleUntil: 0,
       waitingUntil: 0,
     });
@@ -589,89 +633,43 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
     const resumeRes = await commitBatch([
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${target.localId}`,
-          fields: fields({
-            id: target.localId,
-            gameSessionId: CURRENT_SESSION_ID,
-            name: 'Target Runner',
-            team: 'A',
-            role: 'RUNNER',
-            color: '#ef4444',
-            status: 'ACTIVE',
-            score: 0,
-            invincibleCards: 0,
-            invincibleUntil: 0,
-            waitingUntil: 0,
-          }).fields,
+          name: docName(`users/${target.localId}`),
+          fields: fields({ status: 'ACTIVE', waitingUntil: 0, invincibleUntil: 0 }).fields,
         },
+        updateMask: { fieldPaths: ['status', 'waitingUntil', 'invincibleUntil'] },
       },
+      gameLogWrite('log_res_1', { message: '復帰処理', type: 'SYSTEM', actorUid: adminUser.localId }),
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/game_config/current`,
-          fields: fields({
-            gameSessionId: CURRENT_SESSION_ID,
-            sessionStartedAt: now - 3600000,
-            sessionSchemaVersion: 2,
-            victoryMode: 'SURVIVAL',
-            gameStatus: 'DAY1_ACTIVE',
-            day: 1,
-            missionMode: 'SAME',
-            isGameOver: false,
-            teamARole: 'RUNNER',
-            teamBRole: 'ONI',
-            teamAScore: 0,
-            teamBScore: 50,
-            lastCaptureTargetId: null,
-            logs: [{ id: 'log_res_1', timestamp: now, message: '復帰処理', type: 'SYSTEM' }],
-          }).fields,
+          name: docName('game_config/current'),
+          fields: fields({ lastCaptureTargetId: null, lastLogId: 'log_res_1' }).fields,
         },
+        updateMask: { fieldPaths: ['lastCaptureTargetId', 'lastLogId'] },
       },
     ], adminUser.idToken);
     assert.equal(resumeRes.status, 200, 'Admin SURVIVAL resume MUST succeed with 200');
 
-    // Oni re-captures the same target in SURVIVAL mode (prepends CAPTURE log to existing logs)
+    // Oni re-captures the same target in SURVIVAL mode
     const recaptureRes = await commitBatch([
+      gameLogWrite('log_recap_1', { message: '再捕獲', type: 'CAPTURE', actorUid: captor.localId }),
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/game_config/current`,
+          name: docName('game_config/current'),
           fields: fields({
-            gameSessionId: CURRENT_SESSION_ID,
-            sessionStartedAt: now - 3600000,
-            sessionSchemaVersion: 2,
-            victoryMode: 'SURVIVAL',
-            gameStatus: 'DAY1_ACTIVE',
-            day: 1,
-            missionMode: 'SAME',
-            isGameOver: false,
-            teamARole: 'RUNNER',
-            teamBRole: 'ONI',
-            teamAScore: 0,
             teamBScore: 100,
             lastCaptureTargetId: target.localId,
-            logs: [
-              { id: 'log_recap_1', timestamp: now, message: '再捕獲', type: 'CAPTURE' },
-              { id: 'log_res_1', timestamp: now, message: '復帰処理', type: 'SYSTEM' },
-            ],
+            lastCaptureEventId: 'evt_recap_1',
+            lastLogId: 'log_recap_1',
           }).fields,
         },
+        updateMask: { fieldPaths: ['teamBScore', 'lastCaptureTargetId', 'lastCaptureEventId', 'lastLogId'] },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${target.localId}`,
-          fields: fields({
-            id: target.localId,
-            gameSessionId: CURRENT_SESSION_ID,
-            name: 'Target Runner',
-            team: 'A',
-            role: 'RUNNER',
-            color: '#ef4444',
-            status: 'CAPTURED',
-            score: 0,
-            invincibleCards: 0,
-            invincibleUntil: 0,
-            waitingUntil: 0,
-          }).fields,
+          name: docName(`users/${target.localId}`),
+          fields: fields({ status: 'CAPTURED', waitingUntil: 0, invincibleUntil: 0 }).fields,
         },
+        updateMask: { fieldPaths: ['status', 'waitingUntil', 'invincibleUntil'] },
       },
     ], captor.idToken);
     if (recaptureRes.status !== 200) {
@@ -680,13 +678,13 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
     assert.equal(recaptureRes.status, 200, 'SURVIVAL re-capture after admin resume MUST succeed with 200');
   });
 
-  test('Player updateDoc(lastStation) and Admin awardMissionCompletionByAdmin(isFinalMission: true) succeed against Firestore Rules', async () => {
+  test('Player updateDoc(teamStates.lastStation) and Admin awardMissionCompletionByAdmin(isFinalMission: true) succeed against Firestore Rules', async () => {
     const now = Date.now();
     const adminUser = await createPasswordAuthUser('admin_award');
     const player = await createPasswordAuthUser('runner_station');
     await seed(`admins/${adminUser.localId}`, { role: 'admin', createdAt: new Date(now) });
 
-    const playerDoc = {
+    await seedUserAndTeamState(player.localId, {
       id: player.localId,
       gameSessionId: CURRENT_SESSION_ID,
       name: 'Station Runner',
@@ -695,11 +693,9 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       color: '#ef4444',
       status: 'ACTIVE',
       score: 0,
-      invincibleCards: 0,
       invincibleUntil: 0,
       waitingUntil: 0,
-    };
-    await seed(`users/${player.localId}`, playerDoc);
+    });
     await seed('game_config/current', {
       gameSessionId: CURRENT_SESSION_ID,
       sessionStartedAt: now - 3600000,
@@ -714,35 +710,35 @@ describe('P0 Reproduction & Gateway Payload Integration Tests', () => {
       teamBRole: 'ONI',
       teamAScore: 0,
       teamBScore: 0,
-      logs: [],
     });
 
-    // 1. updateDoc equivalent (currentDocument.exists=true + updateMask=['lastStation'])
+    // 1. updateDoc equivalent on teamStates/A/players/{uid}
     const stationRes = await commitBatch([
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/users/${player.localId}`,
-          fields: fields({ ...playerDoc, lastStation: '新宿駅 (JR山手線)' }).fields,
+          name: docName(`teamStates/A/players/${player.localId}`),
+          fields: fields({ lastStation: '新宿駅 (JR山手線)' }).fields,
         },
         updateMask: { fieldPaths: ['lastStation'] },
         currentDocument: { exists: true },
       },
     ], player.idToken);
-    assert.equal(stationRes.status, 200, 'updateDoc lastStation MUST succeed with 200');
+    assert.equal(stationRes.status, 200, 'updateDoc teamStates.lastStation MUST succeed with 200');
 
-    // 2. Admin manual award for final mission sets isFinalMission: true
+    // 2. Admin manual award for final mission writes gameLogs + game_config.lastLogId + missionCompletions
     const compId = `A_${CURRENT_SESSION_ID}_final_m1`;
     const awardRes = await commitBatch([
+      gameLogWrite('log_award_1', { message: '【運営承認】Team A が最終達成 (+100pt)', type: 'MISSION', actorUid: adminUser.localId }),
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/game_config/current`,
-          fields: fields({ teamAScore: 100, logs: [{ id: 'log_award_1', timestamp: now, message: '【運営承認】Team A が最終達成 (+100pt)', type: 'MISSION' }] }).fields,
+          name: docName('game_config/current'),
+          fields: fields({ teamAScore: 100, lastLogId: 'log_award_1' }).fields,
         },
-        updateMask: { fieldPaths: ['teamAScore', 'logs'] },
+        updateMask: { fieldPaths: ['teamAScore', 'lastLogId'] },
       },
       {
         update: {
-          name: `projects/${projectId}/databases/(default)/documents/missionCompletions/${compId}`,
+          name: docName(`missionCompletions/${compId}`),
           fields: fields({
             gameSessionId: CURRENT_SESSION_ID,
             missionId: 'final_m1',

@@ -1,34 +1,27 @@
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db } from '../firebaseClient.ts';
 import { truncateToUtf8Bytes } from '../../../game/utf8.ts';
 
 export const MAX_LOGS = 200;
 
-export interface LogEntryInput {
+export interface GameLogCreateInput {
   id: string;
-  now: number;
+  gameSessionId: string;
   message: string;
-  type: string;
+  type: 'CAPTURE' | 'MISSION' | 'SYSTEM' | 'EMERGENCY';
+  actorUid: string;
 }
 
-export function formatLogTime(now: number): string {
-  return new Date(now).toLocaleTimeString('ja-JP', {
-    timeZone: 'Asia/Tokyo',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
-export function appendToConfigLogs(configLogs: unknown, entry: LogEntryInput): unknown[] {
-  const timeStr = formatLogTime(entry.now);
-  const log = {
+export function buildGameLogDocument(entry: GameLogCreateInput): Record<string, unknown> {
+  const safeMessage = truncateToUtf8Bytes(entry.message.trim() || 'ログ', 300, '...');
+  return {
     id: entry.id,
-    timestamp: entry.now,
-    message: truncateToUtf8Bytes(`${timeStr} ${entry.message}`, 300, '...'),
+    gameSessionId: entry.gameSessionId,
+    timestamp: serverTimestamp(),
+    message: safeMessage,
     type: entry.type,
+    actorUid: entry.actorUid,
   };
-  const prevLogs = Array.isArray(configLogs) ? configLogs : [];
-  return [log, ...prevLogs].slice(0, MAX_LOGS);
 }
 
 export function generateSecureId(prefix = ''): string {
@@ -84,7 +77,7 @@ export function assertSignedInPlayer(playerId: string): string {
 
 export async function verifyAdmin(uid: string): Promise<boolean> {
   const adminSnap = await getDoc(doc(db, 'admins', uid));
-  return adminSnap.exists();
+  return adminSnap.exists() && adminSnap.data()?.role === 'admin';
 }
 
 export async function assertAdmin(): Promise<string> {

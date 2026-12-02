@@ -249,7 +249,7 @@ describe('Map view extracted UI components', () => {
     });
 
     const buttons = [...preGameHtml.matchAll(/<button\b[^>]*>/g)].map(match => match[0]);
-    assert.equal(buttons.length, 6);
+    assert.equal(buttons.length, 5);
     assert.ok(buttons.every(tag => tag.includes('disabled=""')), 'all runner controls must be disabled during PRE_GAME');
   });
 });

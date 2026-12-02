@@ -30,7 +30,7 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
     // 1. Seed initial Console admin
     db.seed('admins/admin-main', { role: 'admin', createdAt: FsTimestamp.fromMillis(db.serverNowMs) });
 
-    // 2. Initialize game session + joinCode + sync normal missions
+    // 2. Initialize game session + invite code + sync normal missions
     db.commitBatch([
       {
         type: 'set',
@@ -52,10 +52,14 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
           teamBScore: 0,
           captureWaitMinutes: 30,
           postShinkansenWaitMinutes: 60,
-          currentJoinCode: joinCode,
           registrationOpen: true,
-          logs: [],
         },
+        merge: false,
+      },
+      {
+        type: 'set',
+        path: 'admin_config/invite',
+        data: { currentJoinCode: joinCode, gameSessionId: sessionId, updatedAt: db.serverNowMs },
         merge: false,
       },
       {
@@ -79,18 +83,38 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
       db.commitBatch([
         {
           type: 'set',
+          path: `playerRegistrations/${p.id}`,
+          data: { uid: p.id, gameSessionId: sessionId, joinCode, registeredAt: SERVER_TIMESTAMP_SENTINEL },
+          merge: false,
+        },
+        {
+          type: 'set',
           path: `users/${p.id}`,
           data: {
             id: p.id, name: p.name, role: 'RUNNER', team: p.team,
             color: p.team === 'A' ? '#ef4444' : '#3b82f6',
-            score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0, joinCode,
+            score: 0, status: 'ACTIVE', gameSessionId: sessionId,
+          },
+          merge: false,
+        },
+        {
+          type: 'set',
+          path: `teamStates/${p.team}/players/${p.id}`,
+          data: {
+            id: p.id, team: p.team, gameSessionId: sessionId, shinkansenSegmentCount: 0, invincibleCards: 0,
           },
           merge: false,
         },
         {
           type: 'set',
           path: `privateLocations/${p.id}`,
-          data: { gameSessionId: sessionId, latitude: 35.6812, longitude: 139.7671, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+          data: {
+            gameSessionId: sessionId,
+            latitude: 35.6812,
+            longitude: 139.7671,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            expiresAt: FsTimestamp.fromMillis(db.serverNowMs + 48 * 3600_000),
+          },
           merge: false,
         },
       ], { uid: p.id, signInProvider: 'password' });
@@ -112,8 +136,10 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
     const compId = `A_${sessionId}_${mA.id}`;
     db.commitBatch([
       { type: 'set', path: `missionCompletions/${compId}`, data: { gameSessionId: sessionId, missionId: mA.id, team: 'A', completedBy: 'a1', points: mA.points, luckyReward: true, isFinalMission: false, completedAt: SERVER_TIMESTAMP_SENTINEL }, merge: false },
-      { type: 'update', path: 'users/a1', data: { score: mA.points, invincibleCards: 1, lastCompletionId: compId } },
-      { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(mA.points), logs: [{ id: 'log-m1', timestamp: db.serverNowMs, message: 'M1', type: 'MISSION' }] } },
+      { type: 'update', path: 'users/a1', data: { score: mA.points, lastCompletionId: compId } },
+      { type: 'update', path: 'teamStates/A/players/a1', data: { invincibleCards: 1 } },
+      { type: 'set', path: 'gameLogs/log-m1', data: { id: 'log-m1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'M1', type: 'MISSION', actorUid: 'a1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { teamAScore: incrementSentinel(mA.points), lastLogId: 'log-m1' } },
     ], { uid: 'a1', signInProvider: 'password' });
 
     // 6. After 31 mins, ONI B1 captures A2
@@ -133,7 +159,8 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
     });
     assert.equal(cap.allowed, true);
     db.commitBatch([
-      { type: 'update', path: 'game_config/current', data: { lastCaptureTargetId: 'a2', teamBScore: incrementSentinel(50), logs: [{ id: 'log-c1', timestamp: db.serverNowMs, message: 'Cap A2', type: 'CAPTURE' }, ...db.rawGet('game_config/current').logs] } },
+      { type: 'set', path: 'gameLogs/log-c1', data: { id: 'log-c1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Cap A2', type: 'CAPTURE', actorUid: 'b1' }, merge: false },
+      { type: 'update', path: 'game_config/current', data: { lastCaptureTargetId: 'a2', lastCaptureEventId: 'evt-c1', lastLogId: 'log-c1', teamBScore: incrementSentinel(50) } },
       { type: 'update', path: 'users/a2', data: { status: 'CAPTURED', waitingUntil: 0, invincibleUntil: 0 } },
     ], { uid: 'b1', signInProvider: 'password' });
 
@@ -160,17 +187,17 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
     db.seed('game_config/current', {
       gameSessionId: sessionId, sessionStartedAt: 1000, sessionSchemaVersion: 2,
       gameStatus: 'DAY1_ACTIVE', day: 1, missionMode: 'DIFFERENT', isGameOver: false,
-      teamARole: 'RUNNER', teamBRole: 'ONI', teamAScore: 0, teamBScore: 0, logs: [],
+      teamARole: 'RUNNER', teamBRole: 'ONI', teamAScore: 0, teamBScore: 0,
     });
     db.seed('users/a1', {
       id: 'a1', name: 'A1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'WAITING', waitingUntil: db.serverNowMs + 600_000, gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'WAITING', waitingUntil: db.serverNowMs + 600_000, gameSessionId: sessionId,
     });
     const aAuth = { uid: 'a1', signInProvider: 'password' };
 
     // Early waiting self-resume rejected:
     assert.throws(() => {
-      db.commitBatch([{ type: 'update', path: 'users/a1', data: { status: 'ACTIVE', waitingUntil: 0, shinkansenStartTime: null } }], aAuth);
+      db.commitBatch([{ type: 'update', path: 'users/a1', data: { status: 'ACTIVE', waitingUntil: 0 } }], aAuth);
     }, RulePermissionError);
 
     // Self-delete rejected:
@@ -186,11 +213,11 @@ describe('Audit 08: Full Multiplayer 2-Day Lifecycle & Remaining Runtime Edge Ca
     db.seed('game_config/current', {
       gameSessionId: sessionId, sessionStartedAt: 1000, sessionSchemaVersion: 2,
       gameStatus: 'DAY1_ACTIVE', day: 1, missionMode: 'DIFFERENT', isGameOver: false,
-      teamARole: 'RUNNER', teamBRole: 'ONI', teamAScore: 0, teamBScore: 0, logs: [],
+      teamARole: 'RUNNER', teamBRole: 'ONI', teamAScore: 0, teamBScore: 0,
     });
     db.seed('users/u1', {
       id: 'u1', name: 'U1', role: 'RUNNER', team: 'A', color: '#ef4444',
-      score: 0, status: 'ACTIVE', gameSessionId: sessionId, invincibleCards: 0,
+      score: 0, status: 'ACTIVE', gameSessionId: sessionId,
     });
 
     const adminAuth = { uid: 'admin-1', signInProvider: 'password' };

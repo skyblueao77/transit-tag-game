@@ -9,6 +9,7 @@ import {
   setServerTimeOffsetMsForTest,
 } from '../../src/infrastructure/firebase/serverClock.ts';
 import {
+  SERVER_TIMESTAMP_SENTINEL,
   createActiveParticipantDb,
   incrementSentinel,
 } from './helpers/rulesContractHarness.mjs';
@@ -39,14 +40,21 @@ describe('Audit 04: Capture Mechanics, Victory Modes, Role Swaps & Clock Skew', 
 
     db.commitBatch([
       {
+        type: 'set',
+        path: 'gameLogs/c1',
+        data: { id: 'c1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Team B captured A1', type: 'CAPTURE', actorUid: 'oniB' },
+        merge: false,
+      },
+      {
         type: 'update',
         path: 'game_config/current',
         data: {
           teamARole: capture.teamRoles.teamARole,
           teamBRole: capture.teamRoles.teamBRole,
           lastCaptureTargetId: 'runA1',
+          lastCaptureEventId: 'evt-c1',
+          lastLogId: 'c1',
           teamBScore: incrementSentinel(50),
-          logs: [{ id: 'c1', timestamp: db.serverNowMs, message: 'Team B captured A1', type: 'CAPTURE' }],
         },
       },
       ...capture.playerChanges.map(ch => ({
@@ -79,7 +87,15 @@ describe('Audit 04: Capture Mechanics, Victory Modes, Role Swaps & Clock Skew', 
       { id: 'runA_ret', team: 'A', status: 'RETIRED', invincibleCards: 0 },
     ];
     for (const p of players) {
-      db.seed(`users/${p.id}`, { ...p, name: p.id, role: p.team === 'B' ? 'ONI' : 'RUNNER', color: '#000', score: 0, gameSessionId: sessionId });
+      db.seed(`users/${p.id}`, {
+        id: p.id, name: p.id, role: p.team === 'B' ? 'ONI' : 'RUNNER', team: p.team,
+        color: p.team === 'A' ? '#ef4444' : '#3b82f6', score: 0, status: p.status,
+        gameSessionId: sessionId, ...(p.protectionZone ? { protectionZone: p.protectionZone } : {}),
+      });
+      db.seed(`teamStates/${p.team}/players/${p.id}`, {
+        id: p.id, team: p.team, gameSessionId: sessionId,
+        shinkansenSegmentCount: 0, invincibleCards: p.invincibleCards,
+      });
     }
 
     const capture = resolveCapture({
@@ -97,35 +113,55 @@ describe('Audit 04: Capture Mechanics, Victory Modes, Role Swaps & Clock Skew', 
 
     db.commitBatch([
       {
+        type: 'set',
+        path: 'gameLogs/c-swap',
+        data: { id: 'c-swap', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Swap!', type: 'CAPTURE', actorUid: 'oniB1' },
+        merge: false,
+      },
+      {
         type: 'update',
         path: 'game_config/current',
         data: {
           teamARole: capture.teamRoles.teamARole,
           teamBRole: capture.teamRoles.teamBRole,
           lastCaptureTargetId: 'runA1',
+          lastCaptureEventId: 'evt-c-swap',
+          lastLogId: 'c-swap',
           nextRevealTime: capture.nextRevealTime,
           teamBScore: incrementSentinel(50),
-          logs: [{ id: 'c-swap', timestamp: db.serverNowMs, message: 'Swap!', type: 'CAPTURE' }],
         },
       },
-      ...capture.playerChanges.map(ch => ({
-        type: 'update',
-        path: `users/${ch.playerId}`,
-        data: {
-          status: ch.status,
-          waitingUntil: ch.waitingUntil,
-          ...(ch.invincibleUntil !== undefined ? { invincibleUntil: ch.invincibleUntil } : {}),
-          ...(ch.invincibleCardsDelta !== 0 ? { invincibleCards: incrementSentinel(ch.invincibleCardsDelta) } : {}),
-        },
-      })),
+      ...capture.playerChanges.flatMap(ch => {
+        const beforeUser = db.rawGet(`users/${ch.playerId}`);
+        const ops = [];
+        if (beforeUser.status !== ch.status || (beforeUser.waitingUntil ?? 0) !== ch.waitingUntil || ch.invincibleUntil !== undefined) {
+          ops.push({
+            type: 'update',
+            path: `users/${ch.playerId}`,
+            data: {
+              status: ch.status,
+              waitingUntil: ch.waitingUntil,
+              ...(ch.invincibleUntil !== undefined ? { invincibleUntil: ch.invincibleUntil } : {}),
+            },
+          });
+        }
+        if (ch.invincibleCardsDelta !== 0) {
+          ops.push({
+            type: 'update',
+            path: `teamStates/B/players/${ch.playerId}`,
+            data: { invincibleCards: incrementSentinel(ch.invincibleCardsDelta) },
+          });
+        }
+        return ops;
+      }),
     ], { uid: 'oniB1', signInProvider: 'password' });
 
     assert.equal(db.rawGet('game_config/current').teamARole, 'ONI');
     assert.equal(db.rawGet('game_config/current').teamBRole, 'RUNNER');
     assert.equal(db.rawGet('users/runA1').status, 'WAITING');
-    assert.equal(db.rawGet('users/oniB1').invincibleCards, 1);
+    assert.equal(db.rawGet('teamStates/B/players/oniB1').invincibleCards, 1);
     assert.equal(db.rawGet('users/oniB2').status, 'ACTIVE');
-    assert.equal(db.rawGet('users/oniB2').invincibleCards, 3);
+    assert.equal(db.rawGet('teamStates/B/players/oniB2').invincibleCards, 3);
     assert.equal(db.rawGet('users/oniB_sos').status, 'EMERGENCY');
     assert.equal(db.rawGet('users/runA_ret').status, 'RETIRED');
   });
@@ -184,12 +220,19 @@ describe('Audit 04: Capture Mechanics, Victory Modes, Role Swaps & Clock Skew', 
 
       db.commitBatch([
         {
+          type: 'set',
+          path: 'gameLogs/c1',
+          data: { id: 'c1', gameSessionId: sessionId, timestamp: SERVER_TIMESTAMP_SENTINEL, message: 'Capture', type: 'CAPTURE', actorUid: 'oniB' },
+          merge: false,
+        },
+        {
           type: 'update',
           path: 'game_config/current',
           data: {
             lastCaptureTargetId: 'runA',
+            lastCaptureEventId: 'evt-unlocked',
+            lastLogId: 'c1',
             teamBScore: incrementSentinel(50),
-            logs: [{ id: 'c1', timestamp: unlockedSyncedNow, message: 'Capture', type: 'CAPTURE' }],
           },
         },
         { type: 'update', path: 'users/runA', data: { status: 'CAPTURED', waitingUntil: 0, invincibleUntil: 0 } },
