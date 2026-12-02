@@ -114,12 +114,8 @@ const AdminAuthGate: React.FC<AdminAuthGateProps> = ({ onAuthorized }) => {
           </button>
 
           <div className="mt-5 p-3.5 bg-slate-900/70 border border-slate-700 rounded-xl text-left text-[11px] text-slate-300 leading-relaxed">
-            <p className="font-black text-slate-200 mb-1">初回管理者の登録方法（セキュリティ保護）</p>
-            ブラウザからの自己登録は無効化されています。初回管理者は Firebase Console の
-            <span className="font-bold text-white"> Authentication </span>
-            でユーザー（例: <code className="text-blue-300">admin@transit-tag.local</code>）を作成し、Firestore の
-            <code className="text-blue-300"> admins/&#123;uid&#125; </code>
-            に <code className="text-blue-300">&#123; role: "admin", createdAt: timestamp &#125;</code> を追加してください。
+            <p className="font-black text-slate-200 mb-1">管理者認証について</p>
+            ブラウザからの自己登録は無効化されています。事前に登録された管理者アカウントのID・パスワードでログインしてください。
           </div>
 
           <div className="mt-4 pt-3 border-t border-slate-700 flex flex-col gap-2">

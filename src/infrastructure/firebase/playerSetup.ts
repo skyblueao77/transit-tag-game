@@ -178,7 +178,7 @@ export async function loginPlayerAccount(input: {
     activeSessionId = await resolveActiveGameSessionId(input.fallbackSessionId);
   } catch (sessionErr: unknown) {
     const errCode = (sessionErr as { code?: string })?.code;
-    if (errCode === 'permission-denied' && existingUser.team !== 'ADMIN') {
+    if (errCode === 'permission-denied') {
       // 旧セッションのプレイヤーは game_config/current の read ルールで拒否されるためセッション不一致として扱う
       await signOutCurrentUser().catch(() => {});
       return { ok: false, reason: 'SESSION_MISMATCH' };
@@ -187,7 +187,6 @@ export async function loginPlayerAccount(input: {
   }
   if (
     activeSessionId
-    && existingUser.team !== 'ADMIN'
     && existingUser.gameSessionId !== activeSessionId
   ) {
     await signOutCurrentUser().catch(() => {});

@@ -113,11 +113,33 @@ describe('Phase 3: Frontend stability, performance & UX', () => {
     assert.equal(idleDelay, null);
   });
 
-  test('AdminAuthGate enforces disabled/double-submit guard on submit', () => {
+  test('AdminAuthGate enforces disabled/double-submit guard on submit and hides internal schema hints', () => {
     const authGateSource = fs.readFileSync(path.resolve('views/admin/AdminAuthGate.tsx'), 'utf8');
     assert.match(authGateSource, /const \[isSubmitting, setIsSubmitting\] = useState\(false\)/);
     assert.match(authGateSource, /if \(isSubmitting\) return;/);
     assert.match(authGateSource, /disabled=\{isSubmitting\}/);
+    assert.doesNotMatch(authGateSource, /admin@transit-tag\.local/);
+    assert.doesNotMatch(authGateSource, /admins\/&#123;uid&#125;/);
+  });
+
+  test('toSyntheticEmail normalizes NFC and prevents ASCII vs non-ASCII hex collisions', async () => {
+    const { toSyntheticEmail } = await loadSsrModule('/src/infrastructure/firebase/auth.ts');
+    assert.equal(toSyntheticEmail('admin'), 'admin@transit-tag.local');
+    assert.equal(toSyntheticEmail('Player_01'), 'player_01@transit-tag.local');
+    assert.equal(toSyntheticEmail('admin@example.test'), 'admin@example.test');
+    const jpEmail = toSyntheticEmail('たなか');
+    assert.equal(jpEmail, 'u_e3819fe381aae3818b@transit-tag.local');
+    assert.notEqual(toSyntheticEmail('u_e3819fe381aae3818b'), jpEmail);
+    assert.equal(toSyntheticEmail('か\u3099'), toSyntheticEmail('が'));
+    assert.notEqual(toSyntheticEmail('.leadingdot'), '.leadingdot@transit-tag.local');
+  });
+
+  test('SetupView enforces 8+ char password and strips ?join= from URL history', () => {
+    const setupSource = fs.readFileSync(path.resolve('views/SetupView.tsx'), 'utf8');
+    assert.match(setupSource, /minLength=\{8\}/);
+    assert.match(setupSource, /password\.length < 8/);
+    assert.match(setupSource, /cleanHashParams\.delete\('join'\)/);
+    assert.match(setupSource, /window\.history\.replaceState/);
   });
 
   test('Frontend hooks, PWA update, CSS selector, MapView controls, and localized timers satisfy Phase 3 invariants', () => {

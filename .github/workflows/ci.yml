@@ -69,7 +69,7 @@ jobs:
             echo "Error: Debug token env or secret key reference found in production bundle!"
             exit 1
           fi
-          if grep -rn "FIREBASE_APPCHECK_DEBUG_TOKEN" dist/assets/index-*.js; then
+          if find dist/assets -name '*.js' ! -name 'vendor-firebase-*.js' -exec grep -n "FIREBASE_APPCHECK_DEBUG_TOKEN" {} +; then
             echo "Error: App Check debug token initialization found in app bundle!"
             exit 1
           fi

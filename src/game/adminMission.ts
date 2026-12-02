@@ -215,6 +215,16 @@ export function planMissionCatalogSync(
 export const MAX_MISSION_IMPORT_COUNT = 100;
 export const MAX_MISSION_IMPORT_BYTES = 512 * 1024;
 const VALID_IMPORTED_MISSION_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const RESERVED_MISSION_IDS = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function isValidMissionDocumentId(id: unknown): id is string {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (!VALID_IMPORTED_MISSION_ID.test(trimmed)) return false;
+  if (/^__.*__$/.test(trimmed)) return false;
+  if (RESERVED_MISSION_IDS.has(trimmed)) return false;
+  return true;
+}
 
 export type MissionImportFailureReason =
   | 'INVALID_JSON'
@@ -327,13 +337,13 @@ export function parseImportedMissionsJson(rawJson: string): MissionImportParseRe
         seq += 1;
         id = `custom_import_${seq}`;
       }
-    } else if (typeof item.id === 'string' && VALID_IMPORTED_MISSION_ID.test(item.id.trim())) {
+    } else if (isValidMissionDocumentId(item.id)) {
       id = item.id.trim();
     } else {
       return {
         ok: false,
         reason: 'INVALID_MISSION',
-        detail: `${rowLabel}: id は半角英数字・アンダースコア・ハイフン（80文字以内）で指定してください`,
+        detail: `${rowLabel}: id は半角英数字・アンダースコア・ハイフン（80文字以内・予約語不可）で指定してください`,
       };
     }
 

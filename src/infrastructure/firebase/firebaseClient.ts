@@ -1,7 +1,5 @@
 import { initializeApp } from "firebase/app";
 import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
-import "firebase/auth";
-import "firebase/firestore";
 import { getFirestore, connectFirestoreEmulator } from "firebase/firestore";
 import { getAuth, connectAuthEmulator, type Auth } from "firebase/auth";
 
@@ -62,6 +60,15 @@ if (typeof window !== 'undefined') {
 // 3. ローカル判定
 const isLocal = (typeof window !== 'undefined' && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"))
   || (typeof process !== 'undefined' && (process.env.FIRESTORE_EMULATOR_HOST || process.env.NODE_ENV === 'test' || process.env.ENABLE_EMULATOR === 'true'));
+
+if (typeof window !== 'undefined' && !isLocal && !(import.meta.env?.DEV ?? false)) {
+  const siteKey = typeof env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY === 'string'
+    ? env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY.trim()
+    : '';
+  if (!siteKey) {
+    console.warn('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY is not configured; Firebase App Check is inactive.');
+  }
+}
 
 export const isFirebaseMisconfigured = !isLocal && (firebaseConfig.apiKey === "demo-key" || firebaseConfig.projectId === "demo-no-project");
 

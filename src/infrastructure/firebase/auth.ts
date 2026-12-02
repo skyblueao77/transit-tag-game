@@ -1,7 +1,6 @@
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
@@ -24,11 +23,15 @@ import {
 /**
  * ユーザーIDをFirebase Auth用の内部ドメインアドレスに変換します。
  * 個人情報（実在のメールアドレス）を一切要求・収集せず、高いプライバシーと安全性を両立します。
+ * NFC正規化を行い、ASCII直通形式とhexエンコード形式の衝突を防ぎます。
  */
 export function toSyntheticEmail(userId: string): string {
-  const trimmed = userId.trim().toLowerCase();
+  const trimmed = userId.normalize('NFC').trim().toLowerCase();
   if (trimmed.includes('@')) return trimmed;
-  if (/^[a-z0-9_.-]+$/.test(trimmed)) {
+  if (
+    /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/.test(trimmed)
+    && !/^u_[0-9a-f]+$/.test(trimmed)
+  ) {
     return `${trimmed}@transit-tag.local`;
   }
   const hex = Array.from(new TextEncoder().encode(trimmed))
@@ -45,12 +48,6 @@ export function subscribeAuthUserId(
   callback: (uid: string | null) => void,
 ): () => void {
   return onAuthStateChanged(auth, user => callback(user?.uid ?? null));
-}
-
-export async function ensureAnonymousAuthUser(): Promise<string> {
-  if (auth.currentUser) return auth.currentUser.uid;
-  const credential = await signInAnonymously(auth);
-  return credential.user.uid;
 }
 
 /**

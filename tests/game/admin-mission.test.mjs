@@ -135,6 +135,13 @@ describe('trusted mission administration core', () => {
       parseImportedMissionsJson(JSON.stringify([{ id: 'bad/id', title: 'a', description: 'b', points: 20, type: 'PHOTO' }])).reason,
       'INVALID_MISSION',
     );
+    for (const reservedId of ['__proto__', '__reserved__', 'constructor', 'prototype']) {
+      assert.equal(
+        parseImportedMissionsJson(JSON.stringify([{ id: reservedId, title: 'a', description: 'b', points: 20, type: 'PHOTO' }])).reason,
+        'INVALID_MISSION',
+        `reserved ID "${reservedId}" must be rejected`,
+      );
+    }
     assert.equal(
       parseImportedMissionsJson(JSON.stringify([{ title: 'a', description: 'b', points: 20, type: 'PHOTO', lat: 35.6 }])).reason,
       'INVALID_MISSION',

@@ -145,11 +145,8 @@ const AppContent: React.FC = () => {
     toast.info(`【運営からの通知】\n\n${message}`, { duration: 10000 });
   }, []);
 
-  // この値は既存UIの表示用。Firestore権限はAuthenticationとRulesで強制する。
-  const isAdmin = useMemo(
-    () => isAuthAdmin || currentUser?.team === 'ADMIN',
-    [isAuthAdmin, currentUser],
-  );
+  // Firestore権限はAuthenticationとadmins/{uid}で強制する。
+  const isAdmin = isAuthAdmin;
 
   const onConfigError = useCallback((error: Error) => {
     console.error('Error fetching game config data:', error);
