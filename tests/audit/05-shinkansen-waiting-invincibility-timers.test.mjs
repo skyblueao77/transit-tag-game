@@ -23,7 +23,6 @@ import {
   incrementSentinel,
 } from './helpers/rulesContractHarness.mjs';
 
-const appSource = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
 const runnerControlsSource = readFileSync(new URL('../../views/map/MapRunnerControls.tsx', import.meta.url), 'utf8');
 const waitingAutoResumeSource = readFileSync(new URL('../../src/hooks/useWaitingAutoResume.ts', import.meta.url), 'utf8');
 
@@ -106,13 +105,17 @@ describe('Audit 05: Shinkansen Tracker, Waiting Auto-Resume, Invincibility & Map
     }, RulePermissionError);
   });
 
-  test('[AUDIT-BUG] App.tsx handleResetShinkansen swallows errors silently without user toast notification', () => {
-    const match = appSource.match(/const handleResetShinkansen = useCallback\([\s\S]*?\}, \[currentUser\]\);/);
-    assert.ok(match, 'handleResetShinkansen must exist in App.tsx');
+  test('[AUDIT-BUG] usePlayerGameplayActions handleResetShinkansen swallows errors silently without user toast notification', () => {
+    const gameplayActionsSource = readFileSync(
+      new URL('../../src/hooks/usePlayerGameplayActions.ts', import.meta.url),
+      'utf8',
+    );
+    const match = gameplayActionsSource.match(/const handleResetShinkansen = useCallback\([\s\S]*?\}, \[currentUser\]\);/);
+    assert.ok(match, 'handleResetShinkansen must exist in usePlayerGameplayActions.ts');
     assert.match(
       match[0],
       /toast\.error/,
-      '[AUDIT-BUG] App.tsx handleResetShinkansen catches Firestore errors with console.error only and never calls toast.error(), leaving user confused when 60s window expires or network fails!',
+      '[AUDIT-BUG] handleResetShinkansen catches Firestore errors with console.error only and never calls toast.error(), leaving user confused when 60s window expires or network fails!',
     );
   });
 

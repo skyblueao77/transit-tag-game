@@ -3,8 +3,9 @@ import { useState, useEffect } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { User } from '../types';
-import { Users, Train, Shield, LogIn, UserPlus, UserCheck, AlertTriangle, KeyRound } from 'lucide-react';
-import { isFirebaseMisconfigured } from '../src/infrastructure/firebase/firebaseClient';
+import { Users, Train, Shield, LogIn, UserPlus, UserCheck, KeyRound } from 'lucide-react';
+import { FirebaseConfigErrorBanner } from '../src/components/ui/FirebaseConfigErrorBanner';
+import { formatFirebaseAuthError } from '../src/lib/authErrors';
 import { loginPlayerAccount, registerPlayerAccount } from '../src/infrastructure/firebase/playerSetup';
 import { getUtf8ByteLength } from '../src/game/utf8';
 
@@ -77,31 +78,8 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
     });
   };
 
-  const getFriendlyAuthError = (err: unknown): string => {
-    const code = (err as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed') {
-      return '⚠️ Firebase Console の「Authentication > ログイン方法」で「メール/パスワード」が有効になっていません。Firebase Console で有効化してください。';
-    }
-    if (code === 'auth/invalid-api-key' || code.includes('api-key-not-valid')) {
-      return '⚠️ Firebase APIキーが正しくありません。.env の VITE_FIREBASE_API_KEY を確認してください。';
-    }
-    if (code === 'permission-denied') {
-      return '⚠️ Firestore セキュリティルールによって拒否されました。npx firebase deploy --only firestore:rules を実行したか確認してください。';
-    }
-    if (code === 'auth/email-already-in-use') {
-      return 'このユーザーIDは既に登録されています。「再開ログイン」タブからログインするか、別のIDを入力してください。';
-    }
-    if (code === 'auth/weak-password') {
-      return 'パスワードは8文字以上で入力してください。';
-    }
-    if (code === 'auth/invalid-email') {
-      return 'ユーザーIDの形式が正しくありません。半角英数字・記号を確認してください。';
-    }
-    if (code === 'auth/invalid-credential' || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
-      return 'ログインに失敗しました。ユーザーIDとパスワードをご確認ください。';
-    }
-    return '通信エラーまたは登録処理に失敗しました。電波環境や入力内容をご確認ください。';
-  };
+  const getFriendlyAuthError = (err: unknown): string =>
+    formatFirebaseAuthError(err, '通信エラーまたは登録処理に失敗しました。電波環境や入力内容をご確認ください。');
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,15 +170,7 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
   return (
     <div className="min-h-[100dvh] bg-gradient-to-br from-slate-950 via-slate-900 to-slate-800 p-4 py-8 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(2rem,env(safe-area-inset-bottom))] flex flex-col items-center text-white font-sans">
       <div className="w-full max-w-md my-auto flex flex-col items-center">
-      {isFirebaseMisconfigured && (
-        <div className="w-full mb-4 p-4 bg-red-600/90 border-2 border-red-400 text-white rounded-2xl text-xs font-bold shadow-2xl flex items-start gap-2.5">
-          <AlertTriangle size={20} className="shrink-0 text-amber-300 mt-0.5" />
-          <div>
-            <div className="font-black text-amber-200 mb-0.5">Firebase環境設定エラー</div>
-            ⚠️ Firebaseの環境変数（.env）が設定されないままビルドされています。プロジェクトルートの .env ファイルに VITE_FIREBASE_API_KEY 等を設定し、再度 npm run build && npx firebase deploy を実行してください。
-          </div>
-        </div>
-      )}
+      <FirebaseConfigErrorBanner />
 
       <div className="mb-6 text-center">
         <div className="w-20 h-20 bg-white/5 backdrop-blur-xl rounded-[2rem] flex items-center justify-center mx-auto mb-4 shadow-2xl active:scale-90 transition-all border border-white/10">

@@ -1,9 +1,10 @@
 import type React from 'react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle, Lock } from 'lucide-react';
+import { Lock } from 'lucide-react';
 import { signInAdmin } from '../../src/infrastructure/firebase/auth';
-import { isFirebaseMisconfigured } from '../../src/infrastructure/firebase/firebaseClient';
+import { FirebaseConfigErrorBanner } from '../../src/components/ui/FirebaseConfigErrorBanner';
+import { formatFirebaseAuthError } from '../../src/lib/authErrors';
 
 interface AdminAuthGateProps {
   onAuthorized: () => void;
@@ -18,15 +19,7 @@ const AdminAuthGate: React.FC<AdminAuthGateProps> = ({ onAuthorized }) => {
   return (
     <div className="flex flex-col items-center min-h-[100dvh] bg-slate-900 p-4 py-8 pt-[max(2rem,env(safe-area-inset-top))] font-sans text-white">
       <div className="w-full max-w-md my-auto">
-      {isFirebaseMisconfigured && (
-        <div className="w-full mb-4 p-4 bg-red-600/90 border-2 border-red-400 text-white rounded-2xl text-xs font-bold shadow-2xl flex items-start gap-2.5">
-          <AlertTriangle size={20} className="shrink-0 text-amber-300 mt-0.5" />
-          <div>
-            <div className="font-black text-amber-200 mb-0.5">Firebase環境設定エラー</div>
-            ⚠️ Firebaseの環境変数（.env）が設定されないままビルドされています。プロジェクトルートの .env ファイルに VITE_FIREBASE_API_KEY 等を設定し、再度 npm run build && npx firebase deploy を実行してください。
-          </div>
-        </div>
-      )}
+      <FirebaseConfigErrorBanner />
 
       <div className="w-full bg-slate-800 p-8 rounded-3xl text-center shadow-2xl border border-slate-700 relative overflow-hidden">
         <div className="w-16 h-16 bg-blue-500/10 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-blue-500/30">
@@ -56,16 +49,7 @@ const AdminAuthGate: React.FC<AdminAuthGateProps> = ({ onAuthorized }) => {
             }
             onAuthorized();
           } catch (err: unknown) {
-            const code = (err as { code?: string })?.code || '';
-            if (code === 'auth/operation-not-allowed') {
-              setAuthError('⚠️ Firebase Console の「Authentication > ログイン方法」で「メール/パスワード」が有効になっていません。Firebase Console で有効化してください。');
-            } else if (code === 'auth/invalid-api-key' || code.includes('api-key-not-valid')) {
-              setAuthError('⚠️ Firebase APIキーが正しくありません。.env の VITE_FIREBASE_API_KEY を確認してください。');
-            } else if (code === 'permission-denied') {
-              setAuthError('⚠️ Firestore セキュリティルールによって拒否されました。npx firebase deploy --only firestore:rules を実行したか確認してください。');
-            } else {
-              setAuthError('ログインに失敗しました。IDまたはパスワードをご確認ください。');
-            }
+            setAuthError(formatFirebaseAuthError(err, 'ログインに失敗しました。IDまたはパスワードをご確認ください。'));
           } finally {
             setIsSubmitting(false);
           }

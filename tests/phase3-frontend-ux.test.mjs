@@ -153,7 +153,8 @@ describe('Phase 3: Frontend stability, performance & UX', () => {
     assert.match(appTsx, /pt-\[max\(0\.375rem,env\(safe-area-inset-top\)\)\]/);
     assert.doesNotMatch(appTsx, /handleUpdateLocation/);
     assert.doesNotMatch(appTsx, /onExposeLocation/);
-    assert.match(appTsx, /残り時間が延長されます/);
+    const overlaysTsx = fs.readFileSync(path.resolve('src/components/game/GameStatusOverlays.tsx'), 'utf8');
+    assert.match(overlaysTsx, /残り時間が延長されます/);
 
     const css = fs.readFileSync(path.resolve('index.css'), 'utf8');
     assert.match(css, /\.leaflet-popup-content b\[style\*="color:red"\],\s*\.leaflet-popup-content b\[style\*="color: red"\]/);
@@ -173,8 +174,16 @@ describe('Phase 3: Frontend stability, performance & UX', () => {
     assert.match(useMapTimersSource, /isSameMapTimeLeft/);
     assert.match(useMapTimersSource, /prevEpoch5s === nextEpoch5s/);
 
-    const useAdminDashboardSource = fs.readFileSync(path.resolve('views/admin/useAdminDashboard.ts'), 'utf8');
-    assert.doesNotMatch(useAdminDashboardSource, /setInterval\(/);
+    for (const adminHook of [
+      'views/admin/useAdminDashboard.ts',
+      'views/admin/useAdminInvite.ts',
+      'views/admin/useAdminMissions.ts',
+      'views/admin/useAdminOperations.ts',
+      'views/admin/useAdminSessionControls.ts',
+    ]) {
+      const adminHookSource = fs.readFileSync(path.resolve(adminHook), 'utf8');
+      assert.doesNotMatch(adminHookSource, /setInterval\(/);
+    }
 
     const emergencyMapSource = fs.readFileSync(path.resolve('views/EmergencyProjectionMap.tsx'), 'utf8');
     assert.match(emergencyMapSource, /EmergencyProjectionList/);

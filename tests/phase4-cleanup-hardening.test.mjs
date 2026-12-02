@@ -11,13 +11,18 @@ after(async () => {
 const repoFile = relPath => new URL(`../${relPath}`, import.meta.url);
 
 describe('Phase 4: Spark Single-Backend Cleanup, CI/Test Reliability & Gateway Hardening', () => {
-  test('legacy Cloud Functions and Tailwind v3/PostCSS/Studio files are removed', () => {
+  test('legacy Cloud Functions, Supabase PoC, Tailwind v3/PostCSS, and one-off report/verification files are removed', () => {
     for (const removedPath of [
       'functions',
       'functions/package.json',
       'postcss.config.js',
       'tailwind.config.js',
       'metadata.json',
+      'supabase',
+      'docs/migration',
+      'docs/testing/TEST_EXECUTION_100_REPORT.md',
+      'scripts/verify-100-patterns.mjs',
+      'rule.txt',
     ]) {
       assert.equal(existsSync(repoFile(removedPath)), false, `${removedPath} must remain deleted`);
     }
@@ -71,39 +76,32 @@ describe('Phase 4: Spark Single-Backend Cleanup, CI/Test Reliability & Gateway H
 
     const ciWorkflow = readFileSync(repoFile('.github/workflows/ci.yml'), 'utf8');
     const releaseWorkflow = readFileSync(repoFile('.github/workflows/release.yml'), 'utf8');
+    const reusableValidatePath = '.github/workflows/reusable-validate.yml';
+    assert.equal(existsSync(repoFile(reusableValidatePath)), true);
+    const reusableValidateWorkflow = readFileSync(repoFile(reusableValidatePath), 'utf8');
     const securityAuditPath = '.github/workflows/security-audit.yml';
     assert.equal(existsSync(repoFile(securityAuditPath)), true);
     const securityAuditWorkflow = readFileSync(repoFile(securityAuditPath), 'utf8');
 
-    assert.doesNotMatch(ciWorkflow, /--prefix functions/);
-    assert.doesNotMatch(releaseWorkflow, /--prefix functions/);
-    assert.match(ciWorkflow, /npm run test:bundle/);
-    assert.match(releaseWorkflow, /npm run test:bundle/);
+    assert.match(ciWorkflow, /uses:\s*\.\/\.github\/workflows\/reusable-validate\.yml/);
+    assert.match(releaseWorkflow, /uses:\s*\.\/\.github\/workflows\/reusable-validate\.yml/);
+    assert.doesNotMatch(reusableValidateWorkflow, /--prefix functions/);
+    assert.match(reusableValidateWorkflow, /npm run test:bundle/);
+    assert.match(reusableValidateWorkflow, /persist-credentials:\s*false/);
+    assert.match(reusableValidateWorkflow, /npm audit --audit-level=moderate/);
     assert.match(ciWorkflow, /persist-credentials:\s*false/);
     assert.match(ciWorkflow, /actions\/dependency-review-action@/);
-    assert.match(ciWorkflow, /npm audit --audit-level=moderate/);
     assert.match(releaseWorkflow, /persist-credentials:\s*false/);
-    assert.match(releaseWorkflow, /npm audit --audit-level=moderate/);
     assert.match(securityAuditWorkflow, /schedule:/);
     assert.match(securityAuditWorkflow, /persist-credentials:\s*false/);
     assert.match(securityAuditWorkflow, /npm audit --omit=dev/);
     assert.match(securityAuditWorkflow, /npm audit --audit-level=moderate/);
   });
 
-  test('Supabase PoC SQL poc_join_session trims whitespace consistently with poc_create_session', () => {
-    const sql = readFileSync(repoFile('supabase/migrations/20261016131045_create_poc_foundation.sql'), 'utf8');
-    const joinSectionMatch = sql.match(/create or replace function public\.poc_join_session[\s\S]*?AS \$function\$[\s\S]*?\$function\$/i);
-    assert.ok(joinSectionMatch, 'poc_join_session definition must exist');
-    const matches = joinSectionMatch[0].match(/pg_catalog\.btrim\([^,]+,\s*E' \\t\\n\\r'\)/g);
-    assert.equal(matches?.length, 2, 'poc_join_session must trim join code and player name using E\' \\t\\n\\r\'');
-  });
-
-  test('verify-100-patterns.mjs removes hardcoded paths and executes real verification suites', () => {
-    const script = readFileSync(repoFile('scripts/verify-100-patterns.mjs'), 'utf8');
-    assert.doesNotMatch(script, /\/home\/antigravity\/jdk21/);
-    assert.doesNotMatch(script, /PASS \(Rules Emulated\)/);
-    assert.match(script, /--write-report/);
-    assert.match(script, /process\.exitCode = 1/);
+  test('unit test runner discovers all non-emulator unit tests dynamically', () => {
+    const pkg = JSON.parse(readFileSync(repoFile('package.json'), 'utf8'));
+    assert.equal(pkg.scripts?.test, 'node scripts/run-unit-tests.mjs');
+    assert.equal(existsSync(repoFile('scripts/run-unit-tests.mjs')), true);
   });
 
   test('gateways keep receipt/completion reads and server clock reads inside runTransaction and enforce batch bounds', () => {

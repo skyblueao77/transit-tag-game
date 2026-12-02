@@ -6,8 +6,7 @@ import type { CompleteMissionResult } from '../src/application/gameplayPorts';
 import { canCompleteMission, formatCountdownHms, isSameMissionId } from '../src/game';
 import { subscribeMissionCompletions } from '../src/infrastructure/firebase/subscriptions';
 import { getServerNowMs } from '../src/infrastructure/firebase/serverClock';
-import useConfirmDialog from '../src/hooks/useConfirmDialog';
-import ConfirmDialog from '../src/components/ui/ConfirmDialog';
+import { useConfirm } from '../src/contexts/ConfirmDialogContext';
 import { Target, CheckCircle2, MapPin, Hourglass, Camera, Hash } from 'lucide-react';
 import { toast } from 'sonner';
 
@@ -51,7 +50,7 @@ const MissionView: React.FC<Props> = ({ config, user, onComplete, missions = [] 
       ? formatCountdownHms(config.finalMissionEndTime, getServerNowMs())
       : '00:00:00',
   );
-  const { confirm, dialogProps } = useConfirmDialog();
+  const confirm = useConfirm();
 
   // チームごとのアクティブミッションID
   const activeMissionId: string = (
@@ -195,8 +194,6 @@ const MissionView: React.FC<Props> = ({ config, user, onComplete, missions = [] 
   // --- 最終ミッション画面 ---
   if (config.isFinalMissionActive) {
     return (
-      <>
-        <ConfirmDialog {...dialogProps} />
         <div className="p-6 min-h-full flex flex-col items-center bg-slate-900 text-white">
           <div className="w-full max-w-lg my-auto">
             <div className="bg-red-600 text-white text-[10px] font-black uppercase tracking-widest py-1 px-4 rounded-full w-fit mx-auto mb-6 animate-pulse">
@@ -271,15 +268,12 @@ const MissionView: React.FC<Props> = ({ config, user, onComplete, missions = [] 
             )}
           </div>
         </div>
-      </>
     );
   }
 
   // --- 通常ミッション完了後の待機画面 ---
   if (isCurrentMissionCompleted) {
     return (
-      <>
-        <ConfirmDialog {...dialogProps} />
         <div className="p-4 sm:p-6 flex flex-col items-center justify-center min-h-full text-center">
           <div className="w-20 h-20 bg-emerald-50 rounded-full flex items-center justify-center mb-6 text-emerald-500">
             <CheckCircle2 size={40} />
@@ -299,14 +293,11 @@ const MissionView: React.FC<Props> = ({ config, user, onComplete, missions = [] 
             </p>
           </div>
         </div>
-      </>
     );
   }
 
   // --- 通常ミッション表示 ---
   return (
-    <>
-      <ConfirmDialog {...dialogProps} />
       <div className="p-4 sm:p-6 max-w-2xl mx-auto w-full space-y-4">
         <div className="bg-white rounded-3xl p-6 border shadow-sm">
           <div className="flex items-center justify-between mb-6">
@@ -393,7 +384,6 @@ const MissionView: React.FC<Props> = ({ config, user, onComplete, missions = [] 
           )}
         </div>
       </div>
-    </>
   );
 };
 

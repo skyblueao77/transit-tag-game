@@ -18,7 +18,8 @@ Google Cloud / Firebaseの仕様上、Cloud Functionsの利用・デプロイに
 | **管理者操作（フェーズ変更・攻守交代等）** | `httpsCallable` → Cloud Functions | Firestore クライアントトランザクション（`runTransaction`）で直接実行 |
 | **待機モード自動復帰** | Cloud Functions Scheduler (Cron 1分毎) | クライアント内のリアルタイムタイマーによる自動復帰 |
 | **SOS位置情報投影** | Firestore Background Trigger | プレイヤー端末からの直接 Firestore 投影（管理者マップへリアルタイム配信） |
-| **セキュリティルール** | クライアント直接書き込み全拒否 | `firestore.rules` で認証済み参加者・管理者の権限を厳密に制御 |
+| **セキュリティルール & 境界分離** | クライアント直接書き込み全拒否 | `firestore.rules` で `admins`・`admin_config/invite`・`teamStates`・`playerRegistrations`・`gameLogs` を分離し最小権限を強制 |
+| **クォータ・帯域最適化** | 常時全件購読・生JSON全読み込み | `exposedLocations` の公開対象スコープ購読、`SURVIVAL` 捕獲高速パス、コンパクト v2 駅データの PWA ランタイムキャッシュ |
 | **デプロイ設定** | `functions` 設定を含むため有料版を要求 | `firebase.json` を Hosting + Firestore のみに構成（無料版で即デプロイ可） |
 
 ---
