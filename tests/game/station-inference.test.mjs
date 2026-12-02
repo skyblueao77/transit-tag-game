@@ -14,6 +14,10 @@ import {
   formatStationLabel,
   inferSegmentHeading,
 } from '../../src/game/stationInference.ts';
+import { decodeStationsDataset } from '../../src/lib/stationsLoader.ts';
+
+const loadRealStations = () =>
+  decodeStationsDataset(JSON.parse(fs.readFileSync(path.resolve('public/data/stations.json'), 'utf-8')));
 
 const mockStations = [
   {
@@ -120,7 +124,7 @@ test('real stations.json dataset verification', () => {
   const filePath = path.resolve('public/data/stations.json');
   assert.ok(fs.existsSync(filePath), 'public/data/stations.json must exist');
 
-  const allStations = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const allStations = loadRealStations();
   assert.ok(allStations.length >= 8000, 'Must have at least 8000 active stations');
 
   const stationIds = new Set(allStations.map(s => s.id));
@@ -184,8 +188,7 @@ test('formatSegmentLabel formats transit line and endpoints correctly', () => {
 });
 
 test('findTransitSuggestion identifies in-transit segment between Shibuya and Ebisu', () => {
-  const filePath = path.resolve('public/data/stations.json');
-  const allStations = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const allStations = loadRealStations();
 
   // Midpoint between Shibuya and Ebisu on Yamanote Line
   const midPoint = { latitude: 35.652778, longitude: 139.705654 };
@@ -211,8 +214,7 @@ test('findTransitSuggestion identifies in-transit segment between Shibuya and Eb
 });
 
 test('findTransitSuggestion prioritizes AT_STATION when within station threshold', () => {
-  const filePath = path.resolve('public/data/stations.json');
-  const allStations = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const allStations = loadRealStations();
 
   // Tokyo Station platform
   const tokyoCoords = { latitude: 35.681236, longitude: 139.767125 };
@@ -265,8 +267,7 @@ test('formatSegmentLabel formats directional label with next station (Phase 3)',
 });
 
 test('findTransitSuggestion integrates heading to suggest next station when moving', () => {
-  const filePath = path.resolve('public/data/stations.json');
-  const allStations = JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  const allStations = loadRealStations();
 
   // Moving towards Ebisu from Shibuya
   const prevCoords = { latitude: 35.6540, longitude: 139.7040 };

@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { GameConfig, User, Mission, MissionCompletion, EmergencyLocationProjection } from '../../types';
 import { MISSIONS } from '../../constants';
 import { toast } from 'sonner';
-import QRCode from 'qrcode-svg';
 import { exportMissionsToJson, getRoleForTeam, parseImportedMissionsJson } from '../../src/game';
 import {
   calibrateAdminServerClock,
@@ -13,32 +12,34 @@ import {
 import { resumePlayer, swapTeamRoles } from '../../src/application/adminGameStateActions';
 import { revealPlayerLocations } from '../../src/application/adminReveal';
 import type { AdminRevealScope } from '../../src/game/adminReveal';
-import { firebaseAdminGameStateGateway } from '../../src/infrastructure/firebase/adminActions';
-import { firebaseAdminRevealGateway } from '../../src/infrastructure/firebase/adminRevealActions';
 import { transitionGamePhase } from '../../src/application/adminPhaseActions';
-import { firebaseAdminPhaseGateway } from '../../src/infrastructure/firebase/adminPhaseActions';
 import { setMissionMode, assignMissions, syncMissionCatalog } from '../../src/application/adminMissionActions';
-import { firebaseAdminMissionGateway } from '../../src/infrastructure/firebase/adminMissionActions';
 import { adjustTeamScore } from '../../src/application/adminScoreAdjustment';
 import type { AdjustTeamScoreResult, ScoreAdjustmentReasonCode } from '../../src/application/gameplayPorts';
-import { firebaseAdminScoreAdjustmentGateway } from '../../src/infrastructure/firebase/adminScoreAdjustmentActions';
 import { prepareGameReset, executeGameReset } from '../../src/application/gameReset';
 import type { PrepareGameResetPreview } from '../../src/application/gameplayPorts';
-import { firebaseAdminGameResetGateway } from '../../src/infrastructure/firebase/adminGameResetActions';
 import { initializeGameSession } from '../../src/application/initializeGameSession';
-import { firebaseGameSessionInitializationGateway } from '../../src/infrastructure/firebase/adminSessionActions';
+import {
+  clientAdminGameResetGateway as firebaseAdminGameResetGateway,
+  clientAdminGameStateGateway as firebaseAdminGameStateGateway,
+  clientAdminPhaseGateway as firebaseAdminPhaseGateway,
+  clientGameSessionInitializationGateway as firebaseGameSessionInitializationGateway,
+  rotateAdminJoinCode,
+  setAdminRegistrationOpen,
+} from '../../src/infrastructure/firebase/gateways/adminSessionGateways';
+import {
+  applyAdminPenaltyReveal,
+  clientAdminMissionGateway as firebaseAdminMissionGateway,
+  clientAdminRevealGateway as firebaseAdminRevealGateway,
+  clientAdminScoreAdjustmentGateway as firebaseAdminScoreAdjustmentGateway,
+  sendAdminBroadcast,
+} from '../../src/infrastructure/firebase/gateways/adminOperationsGateways';
 import {
   awardMissionCompletionByAdmin,
   createOrUpdateMission,
   deleteMission,
   importMissionsBatch,
 } from '../../src/infrastructure/firebase/missionStore';
-import {
-  sendAdminBroadcast,
-  applyAdminPenaltyReveal,
-  rotateAdminJoinCode,
-  setAdminRegistrationOpen,
-} from '../../src/infrastructure/firebase/clientFirestoreGateways';
 import { adminChangePlayerTeam, adminDeletePlayer } from '../../src/infrastructure/firebase/playerStore';
 import { generateSecureId } from '../../src/infrastructure/firebase/gateways/shared';
 import {
@@ -55,10 +56,13 @@ interface UseAdminDashboardParams {
   users: User[];
   missions: Mission[];
   confirm: (options: ConfirmOptions) => Promise<boolean>;
+  isAuthAdmin?: boolean;
 }
 
-export function useAdminDashboard({ config, users, missions, confirm }: UseAdminDashboardParams) {
-  const [isAuthorized, setIsAuthorized] = useState(false);
+export function useAdminDashboard({ config, users, missions, confirm, isAuthAdmin }: UseAdminDashboardParams) {
+  const [selfAuthorized, setSelfAuthorized] = useState<boolean>(isAuthAdmin ?? false);
+  const isAuthorized = isAuthAdmin ?? selfAuthorized;
+  const setIsAuthorized = setSelfAuthorized;
 
   const [broadcastInput, setBroadcastInput] = useState('');
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
@@ -123,30 +127,52 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
     };
   }, []);
 
+  const [qrDataUri, setQrDataUri] = useState('');
+  const qrCacheRef = useRef<Map<string, string>>(new Map());
+
   const inviteUrl = useMemo(() => {
     if (typeof window === 'undefined') return '';
     const base = `${window.location.origin}/#/`;
     return currentJoinCode ? `${base}?join=${encodeURIComponent(currentJoinCode)}` : base;
   }, [currentJoinCode]);
 
-  const qrDataUri = useMemo(() => {
-    if (!inviteUrl) return '';
-    try {
-      const q = new QRCode({
-        content: inviteUrl,
-        padding: 2,
-        width: 180,
-        height: 180,
-        color: '#0f172a',
-        background: '#ffffff',
-        ecl: 'M',
-      });
-      const svg = q.svg();
-      return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
-    } catch {
-      return '';
+  useEffect(() => {
+    if (!inviteUrl) {
+      setQrDataUri('');
+      return;
     }
-  }, [inviteUrl]);
+    if (!showQrModal) {
+      return;
+    }
+    const cached = qrCacheRef.current.get(inviteUrl);
+    if (cached) {
+      setQrDataUri(cached);
+      return;
+    }
+    let active = true;
+    void import('qrcode-svg')
+      .then(({ default: QRCode }) => {
+        if (!active) return;
+        const q = new QRCode({
+          content: inviteUrl,
+          padding: 2,
+          width: 180,
+          height: 180,
+          color: '#0f172a',
+          background: '#ffffff',
+          ecl: 'M',
+        });
+        const uri = `data:image/svg+xml;utf8,${encodeURIComponent(q.svg())}`;
+        qrCacheRef.current.set(inviteUrl, uri);
+        setQrDataUri(uri);
+      })
+      .catch(() => {
+        if (active) setQrDataUri('');
+      });
+    return () => {
+      active = false;
+    };
+  }, [showQrModal, inviteUrl]);
 
   const emergencyPlayerIds = useMemo(
     () => users
@@ -206,14 +232,23 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
     );
   }, [isAuthorized]);
 
+  const shouldSubscribeCompletions = Boolean(
+    isAuthorized
+    && config.gameSessionId
+    && (missionTab === 'COMPLETIONS' || config.gameStatus === 'FINAL_MISSION' || config.gameStatus === 'GAME_OVER'),
+  );
+
   useEffect(() => {
-    if (!isAuthorized || !config.gameSessionId) return;
+    if (!shouldSubscribeCompletions || !config.gameSessionId) {
+      setLiveCompletions([]);
+      return;
+    }
     return subscribeMissionCompletions(
       config.gameSessionId,
       completions => setLiveCompletions(completions),
       err => console.error('Error subscribing mission completions:', err),
     );
-  }, [isAuthorized, config.gameSessionId]);
+  }, [shouldSubscribeCompletions, config.gameSessionId]);
 
   useEffect(() => {
     if (!isAuthorized) return;
@@ -221,6 +256,10 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
   }, [isAuthorized]);
 
   useEffect(() => {
+    if (isAuthAdmin !== undefined) {
+      setSelfAuthorized(isAuthAdmin);
+      return;
+    }
     let mounted = true;
     let prevUid: string | null | undefined;
     let authCheckSeq = 0;
@@ -229,17 +268,17 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
       const seq = ++authCheckSeq;
       if (!uid) {
         prevUid = null;
-        setIsAuthorized(false);
+        setSelfAuthorized(false);
         return;
       }
       if (prevUid !== undefined && prevUid !== uid) {
-        setIsAuthorized(false);
+        setSelfAuthorized(false);
       }
       prevUid = uid;
       void isCurrentAuthUserAdmin()
         .then(isAdminUser => {
           if (mounted && seq === authCheckSeq && isAdminUser) {
-            setIsAuthorized(true);
+            setSelfAuthorized(true);
           }
         })
         .catch(err => {
@@ -250,7 +289,7 @@ export function useAdminDashboard({ config, users, missions, confirm }: UseAdmin
       mounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [isAuthAdmin]);
 
   const requireSessionId = (): string | null => {
     if (config.gameSessionId) return config.gameSessionId;

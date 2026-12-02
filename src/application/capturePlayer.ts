@@ -9,7 +9,11 @@ export async function capturePlayer(
   gateway: CaptureGateway,
 ): Promise<CapturePlayerResult> {
   try {
-    return await gateway.capture({ targetId: input.targetId, expectedSessionId: input.expectedSessionId });
+    return await gateway.capture({
+      targetId: input.targetId,
+      expectedSessionId: input.expectedSessionId,
+      ...(input.victoryMode !== undefined ? { victoryMode: input.victoryMode } : {}),
+    });
   } catch {
     return { ok: false, reason: 'PERSISTENCE_ERROR' };
   }

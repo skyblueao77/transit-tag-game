@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import type { GameConfig, User, Mission, PrivateLocation, ExposedLocation, TeamPlayerState } from '../../types';
 import { INITIAL_GAME_CONFIG } from '../../constants';
-import { canRevealLocation, hasActiveRevealWindow } from '../game';
+import { canRevealLocation, hasActiveRevealWindow, isActiveUntil, resolvePeriodicRevealWindow } from '../game';
 import { getServerNowMs } from '../infrastructure/firebase/serverClock';
 import { mergeUsersWithTeamStates } from '../infrastructure/firebase/snapshotMappers';
 import {
@@ -69,31 +69,105 @@ export function useGameSubscriptions(
     return mergeUsersWithTeamStates(scoped, teamStates);
   }, [rawUsers, gameConfig.gameSessionId, teamStates]);
 
+  const exposeWindowNowMsRef = useRef<number>(exposeWindowNowMs);
+  exposeWindowNowMsRef.current = exposeWindowNowMs;
+
+  const isGlobalRevealActive = useMemo(
+    () => isActiveUntil(gameConfig.locationRevealUntil, exposeWindowNowMs)
+      || resolvePeriodicRevealWindow({
+        phase: gameConfig.gameStatus,
+        now: exposeWindowNowMs,
+        startTime: gameConfig.startTime,
+        intervalMinutes: gameConfig.periodicRevealIntervalMinutes,
+        durationMinutes: gameConfig.periodicRevealDurationMinutes,
+      }).isActive,
+    [
+      gameConfig.gameStatus,
+      gameConfig.locationRevealUntil,
+      gameConfig.startTime,
+      gameConfig.periodicRevealIntervalMinutes,
+      gameConfig.periodicRevealDurationMinutes,
+      exposeWindowNowMs,
+    ],
+  );
+  const isTeamARevealActive = isActiveUntil(gameConfig.teamARevealUntil, exposeWindowNowMs);
+  const isTeamBRevealActive = isActiveUntil(gameConfig.teamBRevealUntil, exposeWindowNowMs);
+
   const exposedPlayerIds = useMemo(
     () => allUsers
       .filter(
         user => (user.team === 'A' || user.team === 'B')
           && user.status !== 'EMERGENCY'
-          && user.status !== 'RETIRED',
+          && user.status !== 'RETIRED'
+          && (
+            user.id === authUserId
+            || isGlobalRevealActive
+            || (user.team === 'A' && isTeamARevealActive)
+            || (user.team === 'B' && isTeamBRevealActive)
+            || isActiveUntil(user.penaltyRevealUntil, exposeWindowNowMs)
+          ),
       )
       .map(user => user.id)
       .sort(),
-    [allUsers],
+    [allUsers, authUserId, isGlobalRevealActive, isTeamARevealActive, isTeamBRevealActive, exposeWindowNowMs],
   );
   const exposedPlayerIdsKey = useMemo(() => exposedPlayerIds.join(','), [exposedPlayerIds]);
   const exposedPlayerIdsRef = useRef<string[]>([]);
   exposedPlayerIdsRef.current = exposedPlayerIds;
 
   useEffect(() => {
+    void exposeWindowNowMs;
     if (!authUserId || !canSubscribeParticipants || !canRevealLocation(gameConfig.gameStatus)) {
       return;
     }
-    setExposeWindowNowMs(getServerNowMs());
-    const timer = window.setInterval(() => {
+    const now = getServerNowMs();
+    const candidates: number[] = [];
+    if (gameConfig.startTime) {
+      const periodic = resolvePeriodicRevealWindow({
+        phase: gameConfig.gameStatus,
+        now,
+        startTime: gameConfig.startTime,
+        intervalMinutes: gameConfig.periodicRevealIntervalMinutes,
+        durationMinutes: gameConfig.periodicRevealDurationMinutes,
+      });
+      if (periodic.isActive && periodic.activeUntil !== undefined) {
+        candidates.push(Math.min(60_000, Math.max(250, periodic.activeUntil - now + 250)));
+      } else if (periodic.nextWindowStart !== undefined) {
+        candidates.push(Math.min(60_000, Math.max(250, periodic.nextWindowStart - now + 250)));
+      }
+    }
+    const deadlines: Array<number | undefined> = [
+      gameConfig.locationRevealUntil,
+      gameConfig.teamARevealUntil,
+      gameConfig.teamBRevealUntil,
+      ...allUsers.map(u => u.penaltyRevealUntil),
+    ];
+    for (const deadline of deadlines) {
+      if (typeof deadline === 'number' && deadline > now) {
+        candidates.push(Math.min(60_000, Math.max(250, deadline - now + 250)));
+      }
+    }
+    if (candidates.length === 0) {
+      return;
+    }
+    const nextDelayMs = Math.min(...candidates);
+    const timer = window.setTimeout(() => {
       setExposeWindowNowMs(getServerNowMs());
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [authUserId, canSubscribeParticipants, gameConfig.gameStatus]);
+    }, nextDelayMs);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUserId,
+    canSubscribeParticipants,
+    gameConfig.gameStatus,
+    gameConfig.startTime,
+    gameConfig.periodicRevealIntervalMinutes,
+    gameConfig.periodicRevealDurationMinutes,
+    gameConfig.locationRevealUntil,
+    gameConfig.teamARevealUntil,
+    gameConfig.teamBRevealUntil,
+    allUsers,
+    exposeWindowNowMs,
+  ]);
 
   const isExposeWindowActive = useMemo(
     () => Boolean(authUserId && canSubscribeParticipants) && hasActiveRevealWindow({

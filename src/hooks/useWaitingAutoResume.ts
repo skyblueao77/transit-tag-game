@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { resumeWaiting } from '../application';
 import { isGameActive, type GameStatus } from '../game';
 import { getServerNowMs } from '../infrastructure/firebase/serverClock';
-import { firebaseWaitingGateway } from '../infrastructure/firebase/waitingActions';
+import { clientWaitingGateway as firebaseWaitingGateway } from '../infrastructure/firebase/gateways/gameplayGateways';
 
 interface UseWaitingAutoResumeParams {
   isOnline: boolean;

@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import type { GameConfig } from '../../types';
 import type { VictoryMode } from '../../src/game/types';
 import { DEFAULT_DYNAMIC_RULE_SETTINGS } from '../../constants';
-import { updateAdminRuleSettings } from '../../src/infrastructure/firebase/clientFirestoreGateways';
+import { updateAdminRuleSettings } from '../../src/infrastructure/firebase/gateways/adminOperationsGateways';
 
 interface AdminRuleSettingsSectionProps {
   config: GameConfig;

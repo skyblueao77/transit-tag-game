@@ -20,6 +20,7 @@ export interface PrivateLocationStore {
 
 export interface ExposedLocationStore {
   saveSnapshot(playerId: string, snapshot: ExposedLocationSnapshot): Promise<void>;
+  deleteSnapshot?: (playerId: string) => Promise<void>;
 }
 
 export interface UpdatePrivateLocationInput extends Coordinates {

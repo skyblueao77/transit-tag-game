@@ -97,6 +97,7 @@ export default function usePlayerAutoExpose({
   const [windowTick, setWindowTick] = useState(0);
   const inFlightKeyRef = useRef<string | null>(null);
   const lastWrittenRef = useRef<{ key: string; at: number } | null>(null);
+  const lastDeletedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     void windowTick;
@@ -179,7 +180,30 @@ export default function usePlayerAutoExpose({
       privateLocation,
       existingExposedLocation: existing,
     });
-    if (!plan || !currentUser || !gameConfig.gameSessionId || !privateLocation) return;
+    if (!plan) {
+      if (
+        isOnline
+        && !isAdmin
+        && currentUser
+        && currentUser.status !== 'EMERGENCY'
+        && currentUser.status !== 'RETIRED'
+        && existing
+        && existing.expiresAt <= now
+        && firebaseExposedLocationStore.deleteSnapshot
+      ) {
+        const deleteKey = `${currentUser.id}:${existing.expiresAt}`;
+        if (lastDeletedKeyRef.current !== deleteKey) {
+          lastDeletedKeyRef.current = deleteKey;
+          void firebaseExposedLocationStore.deleteSnapshot(currentUser.id).catch(() => {
+            if (lastDeletedKeyRef.current === deleteKey) {
+              lastDeletedKeyRef.current = null;
+            }
+          });
+        }
+      }
+      return;
+    }
+    if (!currentUser || !gameConfig.gameSessionId || !privateLocation) return;
 
     const writeKey = [
       gameConfig.gameSessionId,

@@ -41,6 +41,7 @@ export interface MissionCompletionGateway {
 export interface CapturePlayerInput {
   targetId: string;
   expectedSessionId: string;
+  victoryMode?: 'SURVIVAL' | 'SCORE_SWAP';
 }
 
 export type CaptureFailureReason =

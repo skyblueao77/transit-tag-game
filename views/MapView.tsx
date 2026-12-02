@@ -5,6 +5,7 @@ import type { User, PrivateLocation, ExposedLocation, GameConfig, Role, Protecti
 import type { Coordinates } from '../src/application';
 import {
   analyzeTransitSuggestions,
+  calculateHaversineDistanceMeters,
   computeTeammateSplitMetrics,
   getPlayerRole,
   isActiveUntil,
@@ -122,11 +123,16 @@ const MapView: React.FC<Props> = ({
     }
   };
 
+  const lastAnalyzedCoordsRef = useRef<Coordinates | null>(null);
+  const lastAnalyzedAtRef = useRef<number>(0);
+
   useEffect(() => {
     if (!privateLocation) {
       setTransitSuggestion(null);
       setTransitCandidates([]);
       prevCoordsRef.current = null;
+      lastAnalyzedCoordsRef.current = null;
+      lastAnalyzedAtRef.current = 0;
       return;
     }
     if (stations.length === 0) {
@@ -136,20 +142,41 @@ const MapView: React.FC<Props> = ({
       latitude: privateLocation.latitude,
       longitude: privateLocation.longitude,
     };
-    const previousCoords = prevCoordsRef.current;
 
-    const { primary: suggestion, candidates } = analyzeTransitSuggestions(currentCoords, stations, {
-      previousCoords,
-    });
-
-    prevCoordsRef.current = currentCoords;
-    setTransitCandidates(candidates);
-    setTransitSuggestion(suggestion);
-    setLocationFixSeq(seq => seq + 1);
-
-    if (suggestion && suggestion.displayText !== lastDismissedKey.current) {
-      setIsSuggestDismissed(false);
+    const lastCoords = lastAnalyzedCoordsRef.current;
+    if (
+      lastCoords
+      && calculateHaversineDistanceMeters(lastCoords, currentCoords) < 15
+    ) {
+      return;
     }
+
+    const runAnalysis = () => {
+      const previousCoords = prevCoordsRef.current;
+      const { primary: suggestion, candidates } = analyzeTransitSuggestions(currentCoords, stations, {
+        previousCoords,
+      });
+
+      prevCoordsRef.current = currentCoords;
+      lastAnalyzedCoordsRef.current = currentCoords;
+      lastAnalyzedAtRef.current = Date.now();
+      setTransitCandidates(candidates);
+      setTransitSuggestion(suggestion);
+      setLocationFixSeq(seq => seq + 1);
+
+      if (suggestion && suggestion.displayText !== lastDismissedKey.current) {
+        setIsSuggestDismissed(false);
+      }
+    };
+
+    const elapsedMs = Date.now() - lastAnalyzedAtRef.current;
+    if (!lastCoords || elapsedMs >= 1000) {
+      runAnalysis();
+      return;
+    }
+
+    const timer = window.setTimeout(runAnalysis, 450);
+    return () => window.clearTimeout(timer);
   }, [privateLocation, stations]);
 
   // 自動反映（オートチェックイン）ロジック（異なる測位フィックス2回連続かつ最小10分間隔）

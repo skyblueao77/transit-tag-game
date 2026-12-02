@@ -152,4 +152,32 @@ describe('Differential per-player subscriber', () => {
     await new Promise(resolve => setTimeout(resolve, 45));
     assert.deepEqual(subscribeCalls, ['p1', 'p2']);
   });
+
+  test('stops retrying permission-denied subscriptions after reaching maxRetries cap', async () => {
+    const { subscriber, activeListeners, subscribeCalls, errors } = createHarness({
+      retryBaseDelayMs: 10,
+      maxRetryDelayMs: 20,
+      maxRetries: 2,
+    });
+
+    subscriber.setPlayerIds(['p1']);
+    assert.deepEqual(subscribeCalls, ['p1']);
+
+    const permError = Object.assign(new Error('Missing permissions'), { code: 'permission-denied' });
+    activeListeners.get('p1').onFailure(permError);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(subscribeCalls, ['p1', 'p1']);
+
+    activeListeners.get('p1').onFailure(permError);
+    await new Promise(resolve => setTimeout(resolve, 35));
+    assert.deepEqual(subscribeCalls, ['p1', 'p1', 'p1']);
+
+    // 3rd failure exceeds maxRetries=2 -> no further retry scheduled
+    activeListeners.get('p1').onFailure(permError);
+    await new Promise(resolve => setTimeout(resolve, 45));
+    assert.deepEqual(subscribeCalls, ['p1', 'p1', 'p1']);
+    assert.equal(errors.length, 0);
+
+    subscriber.dispose();
+  });
 });

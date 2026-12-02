@@ -29,16 +29,34 @@ test('production bundle loads Firebase auth and firestore without Component regi
   globalThis.MutationObserver = class { observe() {} };
   globalThis.isSecureContext = false;
 
-  assert.equal(fs.existsSync(path.join(distDir, 'data', 'stations.json')), true, 'dist/data/stations.json must be emitted');
+  const stationsOutPath = path.join(distDir, 'data', 'stations.json');
+  assert.equal(fs.existsSync(stationsOutPath), true, 'dist/data/stations.json must be emitted');
+  const stationsBytes = fs.statSync(stationsOutPath).size;
+  assert.ok(stationsBytes < 1_200_000, `Expected compact v2 stations.json (${stationsBytes} bytes) to be < 1.2MB`);
+  const parsedStations = JSON.parse(fs.readFileSync(stationsOutPath, 'utf8'));
+  assert.equal(parsedStations.v, 2, 'dist/data/stations.json must use compact v2 format');
+
   const swContent = fs.readFileSync(path.join(distDir, 'sw.js'), 'utf8');
-  assert.match(swContent, /data\/stations\.json/, 'Service worker precache manifest must include data/stations.json');
+  assert.match(swContent, /stations-dataset/, 'Service worker runtimeCaching must include stations-dataset cache');
 
   for (const file of files) {
     if (file.endsWith('.js')) {
       const size = fs.statSync(path.join(assetsDir, file)).size;
-      assert.ok(size < 1_000_000, `Expected ${file} (${size} bytes) not to inline the 2.2MB stations.json dataset`);
+      assert.ok(size < 700_000, `Expected ${file} (${size} bytes) to stay under 700kB chunk bound`);
     }
   }
+
+  const indexBundleContent = fs.readFileSync(path.join(assetsDir, indexJs), 'utf8');
+  assert.doesNotMatch(
+    indexBundleContent,
+    /revealRequests|scoreAdjustmentRequests|resetReceipts/,
+    'Main entry chunk must not inline admin gateway collections',
+  );
+  assert.equal(
+    files.some(f => f.startsWith('EmergencyProjectionMap-') && f.endsWith('.js')),
+    true,
+    'EmergencyProjectionMap must be split into a lazy chunk',
+  );
 
   try {
     await import(path.join(assetsDir, indexJs));

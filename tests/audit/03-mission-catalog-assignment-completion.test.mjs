@@ -353,7 +353,8 @@ describe('Audit 03: Mission Catalog Sync, Assignment, Custom Missions & Completi
     assert.match(adminOpsSource, /mode_\$\{input\.requestId\}/);
     assert.match(adminOpsSource, /assign_\$\{input\.requestId\}/);
     assert.match(adminOpsSource, /sync_\$\{input\.requestId\}/);
-    assert.match(adminOpsSource, /unchangedCount \+= 1/);
+    assert.match(adminOpsSource, /planMissionCatalogSync/);
+    assert.match(adminOpsSource, /unchangedCount/);
   });
 
   test('missionStore and MissionEditModal preserve isFinalMission flag on mission edits', () => {

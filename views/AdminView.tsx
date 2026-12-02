@@ -1,9 +1,9 @@
 import type React from 'react';
+import { lazy, Suspense } from 'react';
 import { Link } from 'react-router-dom';
 import type { GameConfig, User, Mission } from '../types';
 import { Shield, QrCode, Map as MapIcon, Target, LogOut } from 'lucide-react';
 import { signOutCurrentUser } from '../src/infrastructure/firebase/auth';
-import EmergencyProjectionMap from './EmergencyProjectionMap';
 import useConfirmDialog from '../src/hooks/useConfirmDialog';
 import ConfirmDialog from '../src/components/ui/ConfirmDialog';
 import AdminAuthGate from './admin/AdminAuthGate';
@@ -22,15 +22,20 @@ import InviteQrModal from './admin/InviteQrModal';
 import MissionEditModal from './admin/MissionEditModal';
 import { useAdminDashboard } from './admin/useAdminDashboard';
 
+const LazyEmergencyProjectionMap = lazy(() => import('./EmergencyProjectionMap'));
+
 interface Props {
   config: GameConfig;
   users: User[];
   missions: Mission[];
+  isAuthAdmin?: boolean;
 }
 
-const AdminView: React.FC<Props> = ({ config, users = [], missions = [] }) => {
+const AdminView: React.FC<Props> = ({ config, users = [], missions = [], isAuthAdmin }) => {
   const { confirm, dialogProps } = useConfirmDialog();
-  const dashboard = useAdminDashboard({ config, users, missions, confirm });
+  const dashboard = useAdminDashboard({ config, users, missions, confirm, isAuthAdmin });
+  const hasEmergencyTargets = dashboard.emergencyProjections.length > 0
+    || users.some(user => user.status === 'EMERGENCY');
 
   if (!dashboard.isAuthorized) {
     return (
@@ -173,7 +178,24 @@ const AdminView: React.FC<Props> = ({ config, users = [], missions = [] }) => {
                 Emergency位置を読み込めません。
               </p>
             )}
-            <EmergencyProjectionMap projections={dashboard.emergencyProjections} users={users} />
+            {hasEmergencyTargets ? (
+              <Suspense
+                fallback={
+                  <section className="rounded-3xl border border-red-200 bg-white p-6 shadow-sm text-xs font-bold text-slate-500">
+                    緊急位置マップを読み込み中...
+                  </section>
+                }
+              >
+                <LazyEmergencyProjectionMap projections={dashboard.emergencyProjections} users={users} />
+              </Suspense>
+            ) : (
+              <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm">
+                <h3 className="mb-1 font-black text-slate-800 text-sm">Emergency locations (Admin only)</h3>
+                <p className="text-xs text-slate-500">
+                  現在、緊急停止（SOS）中のプレイヤーはいません。発生時に地図を自動表示します。
+                </p>
+              </section>
+            )}
           </div>
 
           <div className="lg:col-span-5 space-y-6 min-w-0">
