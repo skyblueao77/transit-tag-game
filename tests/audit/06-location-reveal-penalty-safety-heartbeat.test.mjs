@@ -23,7 +23,7 @@ import {
 
 const appSource = readFileSync(new URL('../../App.tsx', import.meta.url), 'utf8');
 const mapViewSource = readFileSync(new URL('../../views/MapView.tsx', import.meta.url), 'utf8');
-const useAdminDashboardSource = readFileSync(new URL('../../views/admin/useAdminDashboard.ts', import.meta.url), 'utf8');
+const useAdminOperationsSource = readFileSync(new URL('../../views/admin/useAdminOperations.ts', import.meta.url), 'utf8');
 
 describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safety/SOS Heartbeat', () => {
   test('[AUDIT-BUG] useMapGeolocation is mounted in App.tsx so GPS tracking continues on /mission tab', () => {
@@ -120,7 +120,7 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     assert.equal(schedule.allowed, true);
     assert.equal(schedule.targetPlayerIds.length, 2);
     assert.ok(
-      useAdminDashboardSource.includes('順次位置共有'),
+      useAdminOperationsSource.includes('順次位置共有'),
       'Expected admin reveal toast copy to clarify async client-driven projection delivery',
     );
   });
@@ -525,12 +525,13 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     const wakeLockSource = readFileSync(new URL('../../src/hooks/useWakeLock.ts', import.meta.url), 'utf8');
     const geoSource = readFileSync(new URL('../../src/hooks/useMapGeolocation.ts', import.meta.url), 'utf8');
     const subHookSource = readFileSync(new URL('../../src/hooks/useGameSubscriptions.ts', import.meta.url), 'utf8');
+    const autoCheckInSource = readFileSync(new URL('../../views/map/useAutoStationCheckIn.ts', import.meta.url), 'utf8');
 
     assert.match(safetySource, /119番.*110番/);
     assert.match(emergencyMapSource, /cyberjapandata\.gsi\.go\.jp\/xyz\/std/);
     assert.match(emergencyMapSource, /通信途絶の可能性/);
     assert.match(mapViewSource, /cyberjapandata\.gsi\.go\.jp\/xyz\/std/);
-    assert.match(mapViewSource, /AUTO_STATION_UPDATE_COOLDOWN_MS/);
+    assert.match(autoCheckInSource, /AUTO_STATION_UPDATE_COOLDOWN_MS/);
     assert.match(mapViewSource, /locationFixSeq/);
     assert.match(mapViewSource, /useWakeLock\(isGameActive\(gameConfig\.gameStatus\)\)/);
     assert.match(setupSource, /consentLocationPrivacy/);

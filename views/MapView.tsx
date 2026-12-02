@@ -10,26 +10,23 @@ import {
   getPlayerRole,
   isActiveUntil,
   isGameActive,
-  remainingSeconds,
-  resolveLocationVisibility,
   type StationData,
   type TransitSuggestion,
 } from '../src/game';
 import L from '../src/lib/leafletSetup';
 import { getCachedStations, loadStations } from '../src/lib/stationsLoader';
-import { createPlayerMapPopup, type PlayerMapPopupVariant } from './playerMapPopup';
 import useWakeLock from '../src/hooks/useWakeLock';
 import useOnlineStatus from '../src/hooks/useOnlineStatus';
 import useMapTimers from '../src/hooks/useMapTimers';
 import { toast } from 'sonner';
 import StationSuggestCard from '../src/components/StationSuggestCard';
+import { syncMapPlayerMarkers } from './map/syncMapPlayerMarkers';
+import { useAutoStationCheckIn } from './map/useAutoStationCheckIn';
 import OniWaitingOverlay from './map/OniWaitingOverlay';
 import MapStatusHeader from './map/MapStatusHeader';
 import MapStatusBadges from './map/MapStatusBadges';
 import MapOniCapturePanel from './map/MapOniCapturePanel';
 import MapRunnerControls from './map/MapRunnerControls';
-
-const AUTO_STATION_UPDATE_COOLDOWN_MS = 10 * 60 * 1000;
 
 function formatTime(sec: number): string {
   if (!Number.isFinite(sec)) return '無制限';
@@ -86,14 +83,6 @@ const MapView: React.FC<Props> = ({
   const lastDismissedKey = useRef<string | null>(null);
   const prevCoordsRef = useRef<Coordinates | null>(null);
 
-  const [isAutoUpdateEnabled, setIsAutoUpdateEnabled] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('transit_auto_update_enabled') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
   useEffect(() => {
     if (stations.length > 0) return;
     let active = true;
@@ -108,20 +97,6 @@ const MapView: React.FC<Props> = ({
       active = false;
     };
   }, [stations.length]);
-
-  const handleToggleAutoUpdate = (enabled: boolean) => {
-    setIsAutoUpdateEnabled(enabled);
-    try {
-      localStorage.setItem('transit_auto_update_enabled', String(enabled));
-    } catch (e) {
-      console.error('Failed to save auto update preference:', e);
-    }
-    if (enabled) {
-      toast.success('現在地の自動反映をONにしました');
-    } else {
-      toast.info('現在地の自動反映をOFFにしました');
-    }
-  };
 
   const lastAnalyzedCoordsRef = useRef<Coordinates | null>(null);
   const lastAnalyzedAtRef = useRef<number>(0);
@@ -179,68 +154,14 @@ const MapView: React.FC<Props> = ({
     return () => window.clearTimeout(timer);
   }, [privateLocation, stations]);
 
-  // 自動反映（オートチェックイン）ロジック（異なる測位フィックス2回連続かつ最小10分間隔）
-  const stableSuggestionRef = useRef<{ text: string; count: number }>({ text: '', count: 0 });
-  const lastAutoUpdatedKey = useRef<string | null>(null);
-  const lastEvaluatedFixSeqRef = useRef<number>(0);
-  const lastAutoUpdateAtRef = useRef<number>(0);
-  const isAutoUpdatingRef = useRef(false);
-
-  useEffect(() => {
-    if (
-      !isOnline
-      || !isAutoUpdateEnabled
-      || !transitSuggestion
-      || !onUpdateLastStation
-      || currentUser.status === 'RETIRED'
-    ) {
-      stableSuggestionRef.current = { text: '', count: 0 };
-      return;
-    }
-    if (isAutoUpdatingRef.current) {
-      return;
-    }
-    if (locationFixSeq === 0 || locationFixSeq === lastEvaluatedFixSeqRef.current) {
-      return;
-    }
-    lastEvaluatedFixSeqRef.current = locationFixSeq;
-
-    const currentTarget = transitSuggestion.displayText;
-    if (currentUser.lastStation === currentTarget || lastAutoUpdatedKey.current === currentTarget) {
-      stableSuggestionRef.current = { text: currentTarget, count: 0 };
-      return;
-    }
-
-    if (stableSuggestionRef.current.text === currentTarget) {
-      stableSuggestionRef.current.count += 1;
-    } else {
-      stableSuggestionRef.current = { text: currentTarget, count: 1 };
-    }
-
-    if (stableSuggestionRef.current.count >= 2) {
-      const nowMs = Date.now();
-      if (lastAutoUpdateAtRef.current > 0 && nowMs - lastAutoUpdateAtRef.current < AUTO_STATION_UPDATE_COOLDOWN_MS) {
-        return;
-      }
-      isAutoUpdatingRef.current = true;
-      onUpdateLastStation(currentTarget, { silentToast: true })
-        .then(() => {
-          lastAutoUpdatedKey.current = currentTarget;
-          lastAutoUpdateAtRef.current = Date.now();
-          stableSuggestionRef.current = { text: currentTarget, count: 0 };
-          toast.success(`現在地を自動更新しました: ${currentTarget}`, {
-            duration: 3500,
-          });
-        })
-        .catch(err => {
-          console.error('Failed to auto update station:', err);
-          stableSuggestionRef.current = { text: currentTarget, count: 0 };
-        })
-        .finally(() => {
-          isAutoUpdatingRef.current = false;
-        });
-    }
-  }, [isOnline, transitSuggestion, locationFixSeq, isAutoUpdateEnabled, currentUser.lastStation, currentUser.status, onUpdateLastStation]);
+  const { isAutoUpdateEnabled, handleToggleAutoUpdate } = useAutoStationCheckIn({
+    isOnline,
+    transitSuggestion,
+    locationFixSeq,
+    currentUserLastStation: currentUser.lastStation,
+    currentUserStatus: currentUser.status,
+    onUpdateLastStation,
+  });
 
   const handleConfirmStation = async (stationName: string) => {
     if (!onUpdateLastStation) return;
@@ -370,97 +291,16 @@ const MapView: React.FC<Props> = ({
     const currentMap = mapRef.current;
     if (!currentMap || isOniLocked) return;
 
-    const now = epoch5sMs;
-    const visibleIds = new Set<string>();
-
-    users.forEach(user => {
-      const visibility = resolveLocationVisibility({
-        viewerId: currentUser.id,
-        player: {
-          ...user,
-          penaltyRevealUntil: user.penaltyRevealUntil,
-          ...(user.id === currentUser.id && privateLocation
-            ? { privateLatitude: privateLocation.latitude, privateLongitude: privateLocation.longitude }
-            : {}),
-          ...(exposedLocations[user.id]
-            ? { exposedLocation: exposedLocations[user.id] }
-            : {}),
-        },
-        phase: gameConfig.gameStatus,
-        now,
-        globalRevealUntil: gameConfig.locationRevealUntil,
-        teamARevealUntil: gameConfig.teamARevealUntil,
-        teamBRevealUntil: gameConfig.teamBRevealUntil,
-        startTime: gameConfig.startTime,
-        periodicRevealIntervalMinutes: gameConfig.periodicRevealIntervalMinutes,
-        periodicRevealDurationMinutes: gameConfig.periodicRevealDurationMinutes,
-      });
-
-      if (visibility.mode === 'HIDDEN' || visibility.latitude === undefined || visibility.longitude === undefined) return;
-
-      visibleIds.add(user.id);
-
-      const isSelf = visibility.mode === 'SELF_PRIVATE';
-      const isTeamSearchActive = visibility.mode === 'TEAM_SNAPSHOT';
-      const isGlobalForceReveal = visibility.mode === 'GLOBAL_SNAPSHOT';
-      const isPenaltyActive = visibility.mode === 'PENALTY_SNAPSHOT';
-      const isInvincible = isActiveUntil(user.invincibleUntil, now);
-
-      const latLng: [number, number] = [visibility.latitude, visibility.longitude];
-      const markerStyle: L.CircleMarkerOptions = {
-        radius: isSelf ? 10 : 8,
-        fillColor: isPenaltyActive
-          ? '#dc2626'
-          : isTeamSearchActive
-            ? '#ef4444'
-            : isGlobalForceReveal
-              ? '#f59e0b'
-              : user.color,
-        color: isPenaltyActive ? '#7f1d1d' : isInvincible ? '#fbbf24' : '#fff',
-        weight: isPenaltyActive || isInvincible ? 4 : 3,
-        opacity: 1,
-        fillOpacity: isSelf ? 0.95 : isTeamSearchActive || isPenaltyActive ? 0.95 : 0.7,
-      };
-
-      let popupVariant: PlayerMapPopupVariant;
-      let remainingTime: string | undefined;
-      if (isSelf) {
-        popupVariant = 'SELF';
-      } else if (isPenaltyActive) {
-        popupVariant = 'PENALTY';
-        remainingTime = formatTime(remainingSeconds(visibility.expiresAt, now));
-      } else if (isTeamSearchActive) {
-        popupVariant = 'TEAM_SEARCH';
-      } else if (isGlobalForceReveal) {
-        popupVariant = 'GLOBAL_REVEAL';
-      } else {
-        popupVariant = 'EXPOSED';
-        remainingTime = formatTime(remainingSeconds(visibility.expiresAt, now));
-      }
-
-      const popupContent = createPlayerMapPopup(document, user, popupVariant, remainingTime);
-      const existingMarker = markersRef.current[user.id];
-
-      if (existingMarker) {
-        existingMarker.setLatLng(latLng);
-        existingMarker.setStyle(markerStyle);
-        if (existingMarker.getPopup()) {
-          existingMarker.setPopupContent(popupContent);
-        } else {
-          existingMarker.bindPopup(popupContent);
-        }
-      } else {
-        const marker = L.circleMarker(latLng, markerStyle).addTo(currentMap);
-        marker.bindPopup(popupContent);
-        markersRef.current[user.id] = marker;
-      }
-    });
-
-    Object.entries(markersRef.current).forEach(([id, marker]) => {
-      if (!visibleIds.has(id)) {
-        marker.remove();
-        delete markersRef.current[id];
-      }
+    syncMapPlayerMarkers({
+      map: currentMap,
+      markers: markersRef.current,
+      users,
+      currentUserId: currentUser.id,
+      privateLocation,
+      exposedLocations,
+      gameConfig,
+      now: epoch5sMs,
+      formatTime,
     });
   }, [
     isOniLocked,
@@ -468,13 +308,7 @@ const MapView: React.FC<Props> = ({
     currentUser,
     privateLocation,
     exposedLocations,
-    gameConfig.locationRevealUntil,
-    gameConfig.teamARevealUntil,
-    gameConfig.teamBRevealUntil,
-    gameConfig.startTime,
-    gameConfig.periodicRevealIntervalMinutes,
-    gameConfig.periodicRevealDurationMinutes,
-    gameConfig.gameStatus,
+    gameConfig,
     epoch5sMs,
   ]);
 

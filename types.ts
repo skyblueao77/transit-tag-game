@@ -167,10 +167,3 @@ export interface MissionCompletion {
   isFinalMission: boolean;
   completedAt: unknown;
 }
-
-export interface LocationLog {
-  userId: string;
-  lat: number;
-  lng: number;
-  timestamp: number;
-}

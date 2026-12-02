@@ -4,8 +4,7 @@ import { Link } from 'react-router-dom';
 import type { GameConfig, User, Mission } from '../types';
 import { Shield, QrCode, Map as MapIcon, Target, LogOut } from 'lucide-react';
 import { signOutCurrentUser } from '../src/infrastructure/firebase/auth';
-import useConfirmDialog from '../src/hooks/useConfirmDialog';
-import ConfirmDialog from '../src/components/ui/ConfirmDialog';
+import { useConfirm } from '../src/contexts/ConfirmDialogContext';
 import AdminAuthGate from './admin/AdminAuthGate';
 import AdminBroadcastSection from './admin/AdminBroadcastSection';
 import AdminInviteSection from './admin/AdminInviteSection';
@@ -32,7 +31,7 @@ interface Props {
 }
 
 const AdminView: React.FC<Props> = ({ config, users = [], missions = [], isAuthAdmin }) => {
-  const { confirm, dialogProps } = useConfirmDialog();
+  const confirm = useConfirm();
   const dashboard = useAdminDashboard({ config, users, missions, confirm, isAuthAdmin });
   const hasEmergencyTargets = dashboard.emergencyProjections.length > 0
     || users.some(user => user.status === 'EMERGENCY');
@@ -285,8 +284,6 @@ const AdminView: React.FC<Props> = ({ config, users = [], missions = [], isAuthA
           }}
         />
       )}
-
-      <ConfirmDialog {...dialogProps} />
     </div>
   );
 };

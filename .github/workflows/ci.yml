@@ -14,71 +14,8 @@ concurrency:
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Setup Java (for Firebase emulator)
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Lint and format check
-        run: npm run lint
-
-      - name: Typecheck
-        run: npm run typecheck
-
-      - name: Run unit & integration tests
-        run: npm test
-
-      - name: Run audit regression tests
-        run: npm run test:audit
-
-      - name: Run Firestore security rules tests
-        run: npm run test:rules
-
-      - name: Run Client Gateway Firestore integration tests
-        run: npm run test:integration
-
-      - name: Build production bundle
-        env:
-          VITE_RECAPTCHA_ENTERPRISE_SITE_KEY: ${{ vars.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY || secrets.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY }}
-          VITE_APPCHECK_DEBUG_TOKEN: ""
-        run: npm run build
-
-      - name: Verify production bundle integrity
-        run: npm run test:bundle
-
-      - name: Verify production bundle excludes debug token and secret keys
-        run: |
-          if grep -rnE "VITE_APPCHECK_DEBUG_TOKEN|RECAPTCHA_SECRET_KEY" dist/; then
-            echo "Error: Debug token env or secret key reference found in production bundle!"
-            exit 1
-          fi
-          if find dist/assets -name '*.js' ! -name 'vendor-firebase-*.js' -exec grep -n "FIREBASE_APPCHECK_DEBUG_TOKEN" {} +; then
-            echo "Error: App Check debug token initialization found in app bundle!"
-            exit 1
-          fi
-
-      - name: Audit production dependencies
-        run: npm audit --omit=dev
-
-      - name: Audit all dependencies (including dev)
-        run: npm audit --audit-level=moderate
+    uses: ./.github/workflows/reusable-validate.yml
+    secrets: inherit
 
   mobile-e2e:
     runs-on: ubuntu-latest

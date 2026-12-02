@@ -5,7 +5,6 @@
 ![Version](https://img.shields.io/badge/Release-v1.2.0-blue)
 ![Firestore Rules](https://img.shields.io/badge/Firestore%20Rules-Hardened%20%26%20Zero--Trust%20Enforced-success)
 ![Tests](https://img.shields.io/badge/Tests-Unit%20%7C%20Audit%20%7C%20Rules%20%7C%20Integration%20%7C%20E2E%20%7C%20Bundle-brightgreen)
-![100-Pattern Matrix](https://img.shields.io/badge/100--Pattern%20Matrix-100%25%20Verified-blue)
 ![TypeScript](https://img.shields.io/badge/TypeScript-Strict%20Mode-blue)
 ![Biome](https://img.shields.io/badge/Lint-Biome%20A11y%20Strict-purple)
 ![PWA](https://img.shields.io/badge/PWA-Offline%20Ready-orange)
@@ -94,7 +93,7 @@ JR山手線 渋谷〜恵比寿間 (次は恵比寿)  [設定] [他の候補▼]
 - **🚆 駅間走行区間の推論（IN_TRANSIT）**: 電車走行中の場合、全国 8,988 駅の接続ネットワークと直交幾何計算により、線路沿い（600m以内）の走行区間（例: `JR山手線 渋谷〜恵比寿間`）を自動推定。
 - **🧭 進行方向 & 次駅の自動判定**: 連続する測位ベクトルと線路の向きから進行方向を判定し、「次は恵比寿」のように次の停車駅を先回り表示。
 - **⚡ オートチェックイン（自動反映モード・デフォルトOFF）**: Firestore 無料枠保護のため初期状態は OFF（手動「設定」推奨）。ON にした場合は移動に合わせて最小 10 分間隔で自動更新し、GPS の一時的な測位ブレを防ぐ**2連続判定フィルター（デバウンス）**を搭載。
-- **📶 オフライン PWA 完全対応**: 駅ネットワークデータ（`public/data/stations.json`）は初回利用時に遅延読み込みのうえ Service Worker により端末内にキャッシュ。地下や電波の弱い山間部でも数ミリ秒以内で推論が動作。
+- **📶 オフライン PWA 完全対応**: コンパクト v2 形式（約 866KB / 8,988駅・821路線）の駅ネットワークデータ（`public/data/stations.json`）は初回利用時に遅延読み込みし、Service Worker の `runtimeCaching`（`StaleWhileRevalidate` / `stations-dataset`）により端末内にキャッシュ（アプリのプリキャッシュ肥大化を回避）。地下や電波の弱い山間部でも数ミリ秒以内で推論が動作。
 
 ### 🎯 2. サバイバル制 vs ポイント交代制の柔軟な勝敗判定モード
 管理画面からワンクリックで勝敗モードを切り替え可能です。
@@ -148,7 +147,7 @@ JR山手線 渋谷〜恵比寿間 (次は恵比寿)  [設定] [他の候補▼]
 2. 初回参加は「**新規エントリー**」タブで以下を入力・確認するだけです:
    - **招待コード**: QRコードから自動入力（必要に応じて主催者から共有されたコードを手入力）
    - **ユーザーID**: 半角英数字4文字以上（例: `yamada01`。個人メールアドレスの入力は一切不要でプライバシー安心）
-   - **パスワード**: 6文字以上
+   - **パスワード**: 8文字以上
    - **ニックネーム**: ゲーム中に表示される名前
    - **所属チーム**: **Team A** または **Team B** を選択
    - **位置情報・鉄道安全ルールへの同意チェック**: 利用規約・位置情報共有範囲・安全事項を確認し同意チェックをオン
@@ -318,7 +317,7 @@ JR山手線 渋谷〜恵比寿間 (次は恵比寿)  [設定] [他の候補▼]
 
 ## 🚀 自動テスト・セキュリティ監視 & リリースパイプライン (CI/CD)
 
-GitHub Actions を利用した**PR 検証 CI (`ci.yml`)**・**タグプッシュ連動リリース (`release.yml`)**・**GitHub Security (CodeQL Default Setup / Dependabot)** が構築されています。
+GitHub Actions を利用した**共通検証ワークフロー (`reusable-validate.yml`) / PR 検証 CI (`ci.yml`)**・**タグプッシュ連動リリース (`release.yml`)**・**週次定期セキュリティ監査 (`security-audit.yml`)**・**GitHub Security (CodeQL Default Setup / Dependabot / Dependency Review)** が構築されています。
 
 1. **トリガー条件**:
    - PR / `main` プッシュで `ci.yml` が実行、また `v*.*.*` 形式の Git タグ（例: `v1.2.0`）がプッシュされた時に `release.yml` が実行。
@@ -343,9 +342,10 @@ GitHub Actions を利用した**PR 検証 CI (`ci.yml`)**・**タグプッシュ
 - `src/game/`: 純粋ドメインロジック（役割・フェーズ・捕獲・位置公開・新幹線/待機ライフサイクル・駅推論・チーム離脱計算・自動投影判定・ミッション入出力）
 - `src/application/`: ユースケースとポート定義（Firestore や UI から独立したアプリケーションサービス）
 - `src/infrastructure/`: Firebase クライアント、トランザクションゲートウェイ、差分購読サブスクライバー、心拍同期
-- `src/hooks/`: React カスタムフック（認証状態、マップタイマー、位置監視、自動投影、Wake Lock、オンライン監視）
-- `views/`: 画面ビュー（`MapView.tsx` + `views/map/*`、`AdminView.tsx` + `views/admin/*`、`MissionView.tsx`、`SetupView.tsx`）
-- `tests/`: 単体テスト（Node native test runner + Vite SSR コンポーネント検証）、監査リグレッションテスト（`tests/audit/`）、Firestore ルールテスト、エミュレータ結合テスト、Playwright モバイル E2E テスト（`playwright.config.mjs`）、ビルド成果物検証（`production-bundle.test.mjs`）
+- `src/contexts/` / `src/lib/`: アプリ共通確認ダイアログ (`ConfirmDialogContext.tsx`)、認証エラー整形 (`authErrors.ts`)、Leaflet 遅延初期化、コンパクト v2 駅データローダー
+- `src/hooks/`: React カスタムフック（認証状態、ゲーム購読・行動アクション `usePlayerGameplayActions.ts`、マップタイマー、位置監視、自動投影、Wake Lock、オンライン監視）
+- `views/`: 画面ビュー（`MapView.tsx` + `views/map/*`、`AdminView.tsx` + `views/admin/*` [招待・ミッション・セッション・運用サブフック分割]、`MissionView.tsx`、`SetupView.tsx`）
+- `tests/`: 単体テスト（`scripts/run-unit-tests.mjs` による動的探索 + Vite SSR コンポーネント検証）、監査リグレッションテスト（`tests/audit/`）、Firestore ルールテスト、エミュレータ結合テスト、Playwright モバイル E2E テスト（`playwright.config.mjs`）、ビルド成果物検証（`production-bundle.test.mjs`）
 
 ### 必要環境
 - **Node.js**: `v22` 以上（`.nvmrc` で `22` を指定）

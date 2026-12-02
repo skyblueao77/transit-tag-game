@@ -331,13 +331,13 @@ describe('Audit 02: Session Initialization, Phase Transition Matrix & Master Res
     );
   });
 
-  test('useAdminDashboard builds inviteUrl from origin root hash without leaking /admin pathname', () => {
-    const dashboardSource = readFileSync(
-      new URL('../../views/admin/useAdminDashboard.ts', import.meta.url),
+  test('useAdminInvite builds inviteUrl from origin root hash without leaking /admin pathname', () => {
+    const inviteSource = readFileSync(
+      new URL('../../views/admin/useAdminInvite.ts', import.meta.url),
       'utf8',
     );
     assert.ok(
-      dashboardSource.includes('`$' + '{window.location.origin}/#/`'),
+      inviteSource.includes('`$' + '{window.location.origin}/#/`'),
       'inviteUrl should build root origin hash URLs so direct /admin visits do not corrupt QR URLs',
     );
   });
