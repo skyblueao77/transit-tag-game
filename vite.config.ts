@@ -1,10 +1,36 @@
 import path from 'node:path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
-export default defineConfig({
+const RECAPTCHA_SITE_KEY_PATTERN = /^[A-Za-z0-9_-]{10,128}$/;
+
+function recaptchaEnterpriseHeadPlugin(mode: string): Plugin {
+  const env = loadEnv(mode, process.cwd(), '');
+  const siteKey = (process.env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY ?? env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY ?? '').trim();
+  const debugToken = (process.env.VITE_APPCHECK_DEBUG_TOKEN ?? env.VITE_APPCHECK_DEBUG_TOKEN ?? '').trim();
+  const shouldInject = RECAPTCHA_SITE_KEY_PATTERN.test(siteKey) && !debugToken;
+
+  return {
+    name: 'inject-recaptcha-enterprise-head',
+    transformIndexHtml() {
+      if (!shouldInject) return [];
+      return [
+        {
+          tag: 'script',
+          attrs: {
+            src: `https://www.google.com/recaptcha/enterprise.js?render=${siteKey}`,
+            defer: true,
+          },
+          injectTo: 'head',
+        },
+      ];
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => ({
   server: {
     port: 3000,
     host: '0.0.0.0',
@@ -12,6 +38,7 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    recaptchaEnterpriseHeadPlugin(mode),
     VitePWA({
       registerType: 'prompt',
       includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
@@ -113,4 +140,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

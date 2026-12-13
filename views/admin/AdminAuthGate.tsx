@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Lock } from 'lucide-react';
 import { signInAdmin } from '../../src/infrastructure/firebase/auth';
+import { ensureAppCheckAttestation } from '../../src/infrastructure/firebase/firebaseClient';
 import { FirebaseConfigErrorBanner } from '../../src/components/ui/FirebaseConfigErrorBanner';
 import { formatFirebaseAuthError } from '../../src/lib/authErrors';
 
@@ -42,6 +43,7 @@ const AdminAuthGate: React.FC<AdminAuthGateProps> = ({ onAuthorized }) => {
           setIsSubmitting(true);
           setAuthError(null);
           try {
+            await ensureAppCheckAttestation('ADMIN_LOGIN');
             const authorized = await signInAdmin(adminIdInput, passwordInput);
             if (!authorized) {
               setAuthError('管理者権限が確認できませんでした。IDとパスワードをご確認ください。');
