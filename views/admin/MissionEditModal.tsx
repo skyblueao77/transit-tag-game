@@ -1,6 +1,7 @@
 import type React from 'react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+import { toast } from 'sonner';
 import type { Mission } from '../../types';
 
 interface MissionEditModalProps {
@@ -16,6 +17,10 @@ const MissionEditModal: React.FC<MissionEditModalProps> = ({ initialMission, onS
   const [type, setType] = useState<'PHOTO' | 'CHECKIN'>(initialMission?.type || 'PHOTO');
   const [area, setArea] = useState(initialMission?.area || 'ALL');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    toast.dismiss();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

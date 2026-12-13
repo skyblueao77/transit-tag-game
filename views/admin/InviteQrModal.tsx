@@ -1,5 +1,7 @@
 import type React from 'react';
+import { useEffect } from 'react';
 import { X } from 'lucide-react';
+import { toast } from 'sonner';
 
 interface InviteQrModalProps {
   qrDataUri: string;
@@ -15,7 +17,12 @@ const InviteQrModal: React.FC<InviteQrModalProps> = ({
   currentJoinCode,
   onCopyInviteUrl,
   onClose,
-}) => (
+}) => {
+  useEffect(() => {
+    toast.dismiss();
+  }, []);
+
+  return (
   <div className="fixed inset-0 z-[3000] flex items-center justify-center bg-slate-950/80 p-5 overflow-y-auto" role="dialog" aria-modal="true">
     <div className="w-full max-w-sm max-h-[90dvh] overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl text-center">
       <div className="flex justify-between items-center mb-4">
@@ -52,6 +59,7 @@ const InviteQrModal: React.FC<InviteQrModalProps> = ({
       </button>
     </div>
   </div>
-);
+  );
+};
 
 export default InviteQrModal;
