@@ -25,9 +25,9 @@
 
 公開リポジトリ運用に伴い、ボット対策は独自シークレットキー検証を排し **Firebase App Check（reCAPTCHA Enterprise）** に一本化しています（`firestore.rules` / Firebase Authentication の App Check 強制を推奨）。デプロイ前に以下を手動確認してください：
 
-- [ ] **reCAPTCHA Enterprise Web キー（Google Cloud Console）**: Fraud Defense / reCAPTCHA Enterprise で Web キーを作成し、許可ドメインに**本番ドメインのみ**を設定済み（`localhost` は絶対に追加しない）。公開サイトキーを GitHub Actions の `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`（`vars` または `secrets`）に設定し、`VITE_APPCHECK_DEBUG_TOKEN` が本番ビルドに設定されていないこと。
+- [ ] **reCAPTCHA Enterprise Web キー（Google Cloud Console）**: Fraud Defense / reCAPTCHA Enterprise で Web キーを作成し、許可ドメインに**本番ドメインのみ**を設定済み（`localhost` は絶対に追加しない）。公開サイトキーを GitHub Actions の `VITE_RECAPTCHA_ENTERPRISE_SITE_KEY`（`vars` または `secrets`）に設定し、`VITE_APPCHECK_DEBUG_TOKEN` が本番ビルドに設定されていないこと（本番ビルド時は `vite.config.ts` が `<head>` へ `enterprise.js` を自動挿入する）。
 - [ ] **Firebase Web API キー制限（Google Cloud Console）**: 「API とサービス > 認証情報」でブラウザ用 API キーに **HTTP リファラー制限**（本番ドメインのみ）を設定済み。
-- [ ] **App Check 登録および強制（Firebase Console）**: Firebase Console > App Check に reCAPTCHA Enterprise サイトキーを登録し、メトリクスで正当なリクエストの通過を確認後、**Cloud Firestore / Firebase Authentication** の強制（Enforcement）を有効化済み。
+- [ ] **App Check 登録および強制（Firebase Console）**: Firebase Console > App Check に reCAPTCHA Enterprise サイトキーを登録し、メトリクスで正当なリクエストの通過を確認後、**Cloud Firestore / Firebase Authentication** の強制（Enforcement）を有効化済み。保護対象フォーム送信時（`REGISTER` / `LOGIN` / `ADMIN_LOGIN`）に `ensureAppCheckAttestation` が検証を実行すること。
 - [ ] **ローカル開発デバッグトークン手順**: ローカル開発時は `.env.local` に `VITE_APPCHECK_DEBUG_TOKEN=true` を設定し、ブラウザコンソールに出力されるデバッグトークンを Firebase Console の「デバッグ トークンを管理」に登録して動作確認すること。
 
 ---

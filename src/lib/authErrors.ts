@@ -22,5 +22,12 @@ export function formatFirebaseAuthError(err: unknown, fallbackMessage: string): 
   if (code === 'auth/invalid-credential' || code === 'auth/user-not-found' || code === 'auth/wrong-password') {
     return 'ログインに失敗しました。ユーザーIDとパスワードをご確認ください。';
   }
+  if (
+    code === 'auth/firebase-app-check-token-is-invalid'
+    || code.startsWith('appCheck/')
+    || code.includes('app-check')
+  ) {
+    return '⚠️ セキュリティ検証（reCAPTCHA Enterprise / App Check）に失敗しました。通信環境や許可ドメイン設定をご確認のうえ、再読み込みしてお試しください。';
+  }
   return fallbackMessage;
 }

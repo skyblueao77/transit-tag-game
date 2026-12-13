@@ -7,6 +7,7 @@ import { Users, Train, Shield, LogIn, UserPlus, UserCheck, KeyRound } from 'luci
 import { FirebaseConfigErrorBanner } from '../src/components/ui/FirebaseConfigErrorBanner';
 import { formatFirebaseAuthError } from '../src/lib/authErrors';
 import { loginPlayerAccount, registerPlayerAccount } from '../src/infrastructure/firebase/playerSetup';
+import { ensureAppCheckAttestation } from '../src/infrastructure/firebase/firebaseClient';
 import { getUtf8ByteLength } from '../src/game/utf8';
 
 interface Props {
@@ -99,6 +100,7 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
 
     setIsSubmitting(true);
     try {
+      await ensureAppCheckAttestation('REGISTER');
       const measuredPos = await readCurrentPositionBestEffort();
       const posToSave = measuredPos ?? { lat: DEFAULT_LAT, lng: DEFAULT_LNG };
       const result = await registerPlayerAccount({
@@ -142,6 +144,7 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
 
     setIsSubmitting(true);
     try {
+      await ensureAppCheckAttestation('LOGIN');
       const measuredPos = await readCurrentPositionBestEffort();
       const result = await loginPlayerAccount({
         userId,

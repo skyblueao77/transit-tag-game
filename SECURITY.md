@@ -44,7 +44,10 @@
 3. **Firebase App Check の登録と強制（Enforcement）**
    - Firebase Console > App Check で対象 Web アプリに reCAPTCHA Enterprise サイトキーを登録する。
    - 本番公開後のメトリクス（検証済みリクエスト率）を確認したうえで、**Cloud Firestore / Firebase Authentication** の App Check 強制（Enforce）を有効化する。
-4. **ローカル開発時のデバッグトークン運用**
+4. **保護対象フォームと送信時アテステーション（`REGISTER` / `LOGIN` / `ADMIN_LOGIN`）**
+   - 本番ビルド時（`VITE_RECAPTCHA_ENTERPRISE_SITE_KEY` が設定され `VITE_APPCHECK_DEBUG_TOKEN` が空の場合）は、`vite.config.ts` により `<head>` に `https://www.google.com/recaptcha/enterprise.js?render=<SITE_KEY>` を自動注入する。
+   - プレイヤー新規エントリー（`SetupView` / `REGISTER`）、プレイヤー再開ログイン（`SetupView` / `LOGIN`）、管理者ログイン（`AdminAuthGate` / `ADMIN_LOGIN`）の各フォーム送信時に `ensureAppCheckAttestation` を呼び出し、Firebase App Check トークンおよびアクション別 reCAPTCHA Enterprise 実行（`grecaptcha.enterprise.ready` / `execute`）を検証してから Firebase Auth リクエストを送信する。
+5. **ローカル開発時のデバッグトークン運用**
    - ローカル開発（`localhost`）では本番サイトキーのドメイン許可に `localhost` を追加せず、`.env.local` に `VITE_APPCHECK_DEBUG_TOKEN=true` を設定して開発サーバーを起動する。
    - ブラウザのコンソールに出力される `App Check debug token` をコピーし、Firebase Console > App Check > アプリメニューの「デバッグ トークンを管理（Manage debug tokens）」に登録する（必要に応じて登録済みトークン文字列を `.env.local` の `VITE_APPCHECK_DEBUG_TOKEN` に固定設定する）。
    - `VITE_APPCHECK_DEBUG_TOKEN` は本番ビルドには絶対に含めない（本番ビルドでは `import.meta.env.DEV` ガードによりデバッグトークン初期化コード自体が除去される）。

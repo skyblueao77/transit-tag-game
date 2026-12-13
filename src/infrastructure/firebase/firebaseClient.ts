@@ -1,7 +1,12 @@
 import { initializeApp } from "firebase/app";
-import { initializeAppCheck, ReCaptchaEnterpriseProvider } from "firebase/app-check";
+import { initializeAppCheck, ReCaptchaEnterpriseProvider, type AppCheck } from "firebase/app-check";
 import { getFirestore, connectFirestoreEmulator } from "firebase/firestore";
 import { getAuth, connectAuthEmulator, type Auth } from "firebase/auth";
+import {
+  ensureAppCheckAttestationWithDeps,
+  type AppCheckAttestationResult,
+  type RecaptchaAuthAction,
+} from "./appCheck";
 
 // 1. 環境変数（Config: Vite / Node.js 両対応）
 const proc = (typeof process !== 'undefined' && process.env) ? process.env : ({} as Record<string, string | undefined>);
@@ -31,7 +36,20 @@ const firebaseConfig = {
 // 2. 初期化
 const app = initializeApp(firebaseConfig);
 
-// 2.5. Firebase App Check 初期化（ブラウザ実行時かつサイトキー設定時のみ）
+// 2.5. ローカル判定 & Firebase App Check 初期化
+const isLocal = Boolean(
+  (typeof window !== 'undefined' && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"))
+  || (typeof process !== 'undefined' && (process.env.FIRESTORE_EMULATOR_HOST || process.env.NODE_ENV === 'test' || process.env.ENABLE_EMULATOR === 'true')),
+);
+const isDemoProject = firebaseConfig.apiKey === "demo-key" || firebaseConfig.projectId === "demo-no-project";
+
+const recaptchaSiteKey = typeof env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY === 'string'
+  ? env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY.trim()
+  : '';
+
+let appCheckInstance: AppCheck | null = null;
+let isAppCheckDebugMode = false;
+
 if (typeof window !== 'undefined') {
   const isDev = import.meta.env?.DEV ?? false;
   if (isDev) {
@@ -43,34 +61,36 @@ if (typeof window !== 'undefined') {
         FIREBASE_APPCHECK_DEBUG_TOKEN?: string | boolean;
       };
       globalTarget.FIREBASE_APPCHECK_DEBUG_TOKEN = rawDebugToken === 'true' ? true : rawDebugToken;
+      isAppCheckDebugMode = true;
     }
   }
 
-  const recaptchaSiteKey = typeof env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY === 'string'
-    ? env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY.trim()
-    : '';
-  if (recaptchaSiteKey) {
-    initializeAppCheck(app, {
+  if (recaptchaSiteKey && !isDemoProject) {
+    appCheckInstance = initializeAppCheck(app, {
       provider: new ReCaptchaEnterpriseProvider(recaptchaSiteKey),
       isTokenAutoRefreshEnabled: true,
     });
   }
 }
 
-// 3. ローカル判定
-const isLocal = (typeof window !== 'undefined' && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"))
-  || (typeof process !== 'undefined' && (process.env.FIRESTORE_EMULATOR_HOST || process.env.NODE_ENV === 'test' || process.env.ENABLE_EMULATOR === 'true'));
-
 if (typeof window !== 'undefined' && !isLocal && !(import.meta.env?.DEV ?? false)) {
-  const siteKey = typeof env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY === 'string'
-    ? env.VITE_RECAPTCHA_ENTERPRISE_SITE_KEY.trim()
-    : '';
-  if (!siteKey) {
+  if (!recaptchaSiteKey) {
     console.warn('VITE_RECAPTCHA_ENTERPRISE_SITE_KEY is not configured; Firebase App Check is inactive.');
   }
 }
 
-export const isFirebaseMisconfigured = !isLocal && (firebaseConfig.apiKey === "demo-key" || firebaseConfig.projectId === "demo-no-project");
+export const isFirebaseMisconfigured = !isLocal && isDemoProject;
+
+export async function ensureAppCheckAttestation(
+  action: RecaptchaAuthAction,
+): Promise<AppCheckAttestationResult> {
+  return ensureAppCheckAttestationWithDeps(action, {
+    appCheck: appCheckInstance,
+    siteKey: recaptchaSiteKey,
+    isDebugMode: isAppCheckDebugMode,
+    isLocal,
+  });
+}
 
 // 4. Auth初期化（Firestoreより先に初期化してコンポーネント未登録を防ぐ）
 let authInstance: Auth = { currentUser: null } as unknown as Auth;
@@ -98,3 +118,4 @@ if (isLocal) {
 export const auth = authInstance;
 
 export const db = dbInstance;
+
