@@ -291,6 +291,7 @@ const AppContent: React.FC = () => {
         position="top-center"
         richColors
         mobileOffset={{ top: 'max(1rem, env(safe-area-inset-top))' }}
+        style={{ zIndex: 2500 }}
       />
 
       {isAdminPath ? (
