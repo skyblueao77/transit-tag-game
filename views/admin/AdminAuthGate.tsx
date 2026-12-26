@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import { Lock } from 'lucide-react';
 import { signInAdmin } from '../../src/infrastructure/firebase/auth';
 import { ensureAppCheckAttestation } from '../../src/infrastructure/firebase/firebaseClient';

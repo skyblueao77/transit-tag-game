@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { type Dispatch, type SetStateAction, useState, useEffect, useMemo, useRef } from 'react';
 import type { GameConfig, User, Mission, PrivateLocation, ExposedLocation, TeamPlayerState } from '../../types';
 import { INITIAL_GAME_CONFIG } from '../../constants';
 import { canRevealLocation, hasActiveRevealWindow, isActiveUntil, resolvePeriodicRevealWindow } from '../game';
@@ -21,8 +21,8 @@ export interface UseGameSubscriptionsResult {
   gameConfig: GameConfig;
   privateLocation: PrivateLocation | null;
   exposedLocations: Record<string, ExposedLocation>;
-  setGameConfig: React.Dispatch<React.SetStateAction<GameConfig>>;
-  setPrivateLocation: React.Dispatch<React.SetStateAction<PrivateLocation | null>>;
+  setGameConfig: Dispatch<SetStateAction<GameConfig>>;
+  setPrivateLocation: Dispatch<SetStateAction<PrivateLocation | null>>;
 }
 
 export interface UseGameSubscriptionsViewerOptions {

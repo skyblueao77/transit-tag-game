@@ -165,8 +165,7 @@ export function planGameResetPreview(input: ResetPreviewInput): ResetPreviewPlan
 
   const participants = input.participants
     .filter(document => document.team === 'A' || document.team === 'B')
-    .slice()
-    .sort((left, right) => left.id.localeCompare(right.id));
+    .toSorted((left, right) => left.id.localeCompare(right.id));
   const participantIds = participants.map(document => document.id);
   const participantIdSet = new Set(participantIds);
   const participantLocations = (documents: readonly ResetDocumentIdentity[]) => documents

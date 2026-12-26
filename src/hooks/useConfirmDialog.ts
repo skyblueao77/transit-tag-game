@@ -27,9 +27,9 @@ export function useConfirmDialog() {
     }
     setOptions(opts);
     setIsOpen(true);
-    return new Promise<boolean>(resolve => {
-      resolverRef.current = resolve;
-    });
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    resolverRef.current = resolve;
+    return promise;
   }, []);
 
   const handleConfirm = useCallback(() => {

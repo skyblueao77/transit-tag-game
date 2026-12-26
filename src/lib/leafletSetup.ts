@@ -13,5 +13,15 @@ L.Icon.Default.mergeOptions({
   shadowUrl,
 });
 
+export const DEFAULT_MAP_CENTER: [number, number] = [35.6812, 139.7671];
+
+export function createGsiTileLayer(): L.TileLayer {
+  return L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
+    attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル</a>',
+    crossOrigin: true,
+    maxZoom: 18,
+  });
+}
+
 export default L;
 export { L };

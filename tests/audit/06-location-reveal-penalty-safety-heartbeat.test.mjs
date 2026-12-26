@@ -527,10 +527,12 @@ describe('Audit 06: Location Tracking, AutoExpose, Admin Reveal, Penalty & Safet
     const subHookSource = readFileSync(new URL('../../src/hooks/useGameSubscriptions.ts', import.meta.url), 'utf8');
     const autoCheckInSource = readFileSync(new URL('../../views/map/useAutoStationCheckIn.ts', import.meta.url), 'utf8');
 
+    const leafletSetupSource = readFileSync(new URL('../../src/lib/leafletSetup.ts', import.meta.url), 'utf8');
     assert.match(safetySource, /119番.*110番/);
-    assert.match(emergencyMapSource, /cyberjapandata\.gsi\.go\.jp\/xyz\/std/);
+    assert.match(leafletSetupSource, /cyberjapandata\.gsi\.go\.jp\/xyz\/std/);
+    assert.match(emergencyMapSource, /createGsiTileLayer\(\)/);
     assert.match(emergencyMapSource, /通信途絶の可能性/);
-    assert.match(mapViewSource, /cyberjapandata\.gsi\.go\.jp\/xyz\/std/);
+    assert.match(mapViewSource, /createGsiTileLayer\(\)/);
     assert.match(autoCheckInSource, /AUTO_STATION_UPDATE_COOLDOWN_MS/);
     assert.match(mapViewSource, /locationFixSeq/);
     assert.match(mapViewSource, /useWakeLock\(isGameActive\(gameConfig\.gameStatus\)\)/);
