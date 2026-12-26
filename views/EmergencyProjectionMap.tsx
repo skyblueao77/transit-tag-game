@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { EmergencyLocationProjection, User } from '../types';
-import L from '../src/lib/leafletSetup';
+import L, { DEFAULT_MAP_CENTER, createGsiTileLayer } from '../src/lib/leafletSetup';
 import { createPlayerMapPopup } from './playerMapPopup';
 import { getServerNowMs } from '../src/infrastructure/firebase/serverClock';
 
@@ -92,12 +92,8 @@ const EmergencyProjectionMap: React.FC<Props> = ({ projections, users }) => {
     const map = L.map(containerRef.current, {
       zoomAnimation: false,
       markerZoomAnimation: false,
-    }).setView([35.6812, 139.7671], 11);
-    L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
-      attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル</a>',
-      crossOrigin: true,
-      maxZoom: 18,
-    }).addTo(map);
+    }).setView(DEFAULT_MAP_CENTER, 11);
+    createGsiTileLayer().addTo(map);
     mapRef.current = map;
     markerLayerRef.current = L.layerGroup().addTo(map);
     setMapReady(true);

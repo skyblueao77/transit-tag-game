@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useState, useEffect, useCallback, useMemo, useRef, lazy, Suspense } from 'react';
-import { HashRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
+import { HashRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router';
 import {
   Map as MapIcon,
   Target,
@@ -52,15 +52,7 @@ const MapView = lazy(() => import('./views/MapView'));
 const MissionView = lazy(() => import('./views/MissionView'));
 const AdminView = lazy(() => import('./views/AdminView'));
 
-function normalizeDirectAdminPath(): void {
-  if (typeof window !== 'undefined' && window.location.pathname === '/admin' && !window.location.hash) {
-    window.history.replaceState(null, '', '/#/admin');
-  }
-}
-
 const App: React.FC = () => {
-  normalizeDirectAdminPath();
-
   return (
     <HashRouter>
       <ConfirmDialogProvider>

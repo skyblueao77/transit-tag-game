@@ -1,6 +1,6 @@
 import type React from 'react';
 import { useState, useEffect } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router';
 import { toast } from 'sonner';
 import type { User } from '../types';
 import { Users, Train, Shield, LogIn, UserPlus, UserCheck, KeyRound } from 'lucide-react';
@@ -44,8 +44,8 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
   // HashRouter クエリ (?join=...) 変化時にも追従し、取得後はURL履歴から招待コードを除去する
   useEffect(() => {
     const fromHash = searchParams.get('join')?.trim();
-    if (fromHash && !joinCode) {
-      setJoinCode(fromHash);
+    if (fromHash) {
+      setJoinCode(prev => prev || fromHash);
     }
     if (typeof window !== 'undefined') {
       const hasSearchJoin = new URLSearchParams(window.location.search).has('join');
@@ -64,7 +64,7 @@ const SetupView: React.FC<Props> = ({ onComplete, gameSessionId, isAuthenticated
         window.history.replaceState(null, '', nextUrl);
       }
     }
-  }, [searchParams, joinCode]);
+  }, [searchParams]);
 
   const readCurrentPositionBestEffort = (): Promise<{ lat: number; lng: number } | null> => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {

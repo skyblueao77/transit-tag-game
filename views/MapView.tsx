@@ -13,7 +13,7 @@ import {
   type StationData,
   type TransitSuggestion,
 } from '../src/game';
-import L from '../src/lib/leafletSetup';
+import L, { DEFAULT_MAP_CENTER, createGsiTileLayer } from '../src/lib/leafletSetup';
 import { getCachedStations, loadStations } from '../src/lib/stationsLoader';
 import useWakeLock from '../src/hooks/useWakeLock';
 import useOnlineStatus from '../src/hooks/useOnlineStatus';
@@ -232,14 +232,12 @@ const MapView: React.FC<Props> = ({
         zoomAnimation: false,
         markerZoomAnimation: false,
       }).setView(
-        [privateLocation?.latitude ?? 35.6812, privateLocation?.longitude ?? 139.7671],
+        privateLocation
+          ? [privateLocation.latitude, privateLocation.longitude]
+          : DEFAULT_MAP_CENTER,
         hasInitialCoords ? 14 : 13,
       );
-      L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png', {
-        attribution: '<a href="https://maps.gsi.go.jp/development/ichiran.html" target="_blank" rel="noopener noreferrer">地理院タイル</a>',
-        crossOrigin: true,
-        maxZoom: 18,
-      }).addTo(map);
+      createGsiTileLayer().addTo(map);
       mapRef.current = map;
       hasInitialCenteredRef.current = hasInitialCoords;
     }

@@ -1,6 +1,6 @@
 import type React from 'react';
 import { lazy, Suspense } from 'react';
-import { Link } from 'react-router-dom';
+import { Link } from 'react-router';
 import type { GameConfig, User, Mission } from '../types';
 import { Shield, QrCode, Map as MapIcon, Target, LogOut } from 'lucide-react';
 import { signOutCurrentUser } from '../src/infrastructure/firebase/auth';
